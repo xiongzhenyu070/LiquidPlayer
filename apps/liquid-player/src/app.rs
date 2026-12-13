@@ -1,0 +1,1218 @@
+//! Main `winit` ApplicationHandler driving the 120Hz Vulkan Liquid Glass compositor,
+//! RK4 spring animations, frameless window gestures, CoverFlow 3D vinyl carousel, and `libmpv` playback.
+
+use crate::library::{is_subtitle_file, is_video_file, MediaLibrary};
+use crate::ui::{
+    build_ui_frame, fmt_time, AppPage, BuiltUi, HomeStyle, UiAnimator, WidgetId,
+};
+use crate::UserEvent;
+use liquid_glass::{
+    hit_test_resize_border, FrameScene, GlassTheme, GpuContext, LiquidRenderer, Rect,
+};
+use mpv_bridge::d3d11_interop::SharedPixelFormat;
+use mpv_bridge::{align_up, MpvEngine};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+use wgpu::TextureFormat;
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window};
+
+const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+pub struct LiquidPlayerApp {
+    startup_file: Option<PathBuf>,
+    smoke_exit_after_ms: Option<u64>,
+    smoke_exited: bool,
+    boot_instant: Instant,
+    last_tick: Instant,
+    last_input_instant: Instant,
+    last_click_instant: Option<Instant>,
+    last_progress_save: Instant,
+
+    library: MediaLibrary,
+    anim: UiAnimator,
+    active_play_idx: Option<usize>,
+    eof_handled: bool,
+    last_uploaded_gen: u64,
+    zero_copy_dims: (u32, u32),
+    live_video_colors: Option<([f32; 3], [f32; 3])>,
+    rendered_frames: u64,
+
+    mouse_pos: [f32; 2],
+    hovered_widget: Option<WidgetId>,
+    seek_bar_rect: Option<Rect>,
+    vol_bar_rect: Option<Rect>,
+    last_ui: Option<BuiltUi>,
+    event_proxy: EventLoopProxy<UserEvent>,
+
+    // Note: `mpv` drops before `renderer`/`gpu` and `gpu` drops before `window`!
+    mpv: Option<MpvEngine>,
+    renderer: Option<LiquidRenderer>,
+    gpu: Option<GpuContext>,
+    window: Option<Arc<Window>>,
+}
+
+impl LiquidPlayerApp {
+    pub fn new(
+        startup_file: Option<PathBuf>,
+        smoke_exit_after_ms: Option<u64>,
+        event_proxy: EventLoopProxy<UserEvent>,
+    ) -> Self {
+        let now = Instant::now();
+        let library = MediaLibrary::load_or_init();
+        let mut anim = UiAnimator::new();
+        if let Some(first) = library.items.first() {
+            anim.ambient_primary =
+                liquid_glass::SpringColor::new(first.primary_rgb, liquid_glass::SpringConfig::AMBIENT);
+            anim.ambient_secondary = liquid_glass::SpringColor::new(
+                first.secondary_rgb,
+                liquid_glass::SpringConfig::AMBIENT,
+            );
+        }
+
+        Self {
+            startup_file,
+            smoke_exit_after_ms,
+            smoke_exited: false,
+            boot_instant: now,
+            last_tick: now,
+            last_input_instant: now,
+            last_click_instant: None,
+            last_progress_save: now,
+            library,
+            anim,
+            active_play_idx: None,
+            eof_handled: false,
+            last_uploaded_gen: 0,
+            zero_copy_dims: (0, 0),
+            live_video_colors: None,
+            rendered_frames: 0,
+            mouse_pos: [-100.0, -100.0],
+            hovered_widget: None,
+            seek_bar_rect: None,
+            vol_bar_rect: None,
+            last_ui: None,
+            event_proxy,
+            mpv: None,
+            renderer: None,
+            gpu: None,
+            window: None,
+        }
+    }
+
+    fn sync_zero_copy_ring(&mut self, width: u32, height: u32) {
+        if self.anim.page != AppPage::Playing {
+            return;
+        }
+        let (Some(ref mut mpv), Some(ref gpu), Some(ref mut renderer)) =
+            (&mut self.mpv, &self.gpu, &mut self.renderer)
+        else {
+            return;
+        };
+        if !mpv.is_zero_copy() {
+            return;
+        }
+        // Align upward to 64px blocks and cap to min(window, video) so 1080p video in a 1440p window
+        // does not waste Intel UHD fillrate upscaling inside libmpv.
+        let (cap_w, cap_h) = {
+            let st = mpv.state_snapshot();
+            if st.has_video && st.video_w >= 64 && st.video_h >= 64 {
+                (width.min(st.video_w), height.min(st.video_h))
+            } else {
+                (width, height)
+            }
+        };
+        let target_w = align_up(cap_w.clamp(256, 7680) as usize, 64) as u32;
+        let target_h = align_up(cap_h.clamp(256, 4320) as usize, 64) as u32;
+        if self.zero_copy_dims == (target_w, target_h) {
+            return;
+        }
+
+        match mpv.resize_zero_copy_target(target_w, target_h) {
+            Ok(Some(handles)) => {
+                let wgpu_fmt = match handles.format {
+                    SharedPixelFormat::Rgba16Float => TextureFormat::Rgba16Float,
+                    SharedPixelFormat::Rgb10A2Unorm => TextureFormat::Rgb10a2Unorm,
+                    SharedPixelFormat::Rgba8Unorm => TextureFormat::Rgba8Unorm,
+                };
+                let mut imported = Vec::with_capacity(3);
+                for h in handles.nt_handles {
+                    match unsafe {
+                        gpu.import_d3d11_shared_texture(h, handles.width, handles.height, wgpu_fmt)
+                    } {
+                        Ok(tex) => imported.push(tex),
+                        Err(e) => {
+                            log::error!("Zero-copy Vulkan import failed: {e}");
+                            renderer.clear_zero_copy_ring();
+                            return;
+                        }
+                    }
+                }
+                if let Ok(arr) = <[wgpu::Texture; 3]>::try_from(imported) {
+                    renderer.set_zero_copy_video_ring(gpu, arr);
+                    self.zero_copy_dims = (target_w, target_h);
+                    log::info!(
+                        "Zero-copy D3D11->Vulkan ring active: {}x{} ({})",
+                        handles.width,
+                        handles.height,
+                        handles.format.label()
+                    );
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                log::warn!("resize_zero_copy_target failed: {e}");
+            }
+        }
+    }
+
+    fn play_library_index(&mut self, idx: usize) {
+        if idx >= self.library.items.len() {
+            return;
+        }
+        let item = self.library.items[idx].clone();
+        self.active_play_idx = Some(idx);
+        self.eof_handled = false;
+        self.anim.select_carousel(idx, self.library.items.len());
+        self.anim.page = AppPage::Playing;
+        // LP_HIDE_CHROME=1: diagnostics switch to benchmark pure-video (no glass overlay) throughput.
+        let hide_chrome = std::env::var_os("LP_HIDE_CHROME").is_some();
+        self.anim
+            .chrome_reveal
+            .set_target(if hide_chrome { 0.0 } else { 1.0 });
+        self.last_input_instant = Instant::now();
+        self.live_video_colors = Some((item.primary_rgb, item.secondary_rgb));
+
+        if let Some(ref mpv) = self.mpv {
+            let resume = if item.resume_sec > 2.0 {
+                Some(item.resume_sec)
+            } else {
+                None
+            };
+            if let Err(e) = mpv.load_file(&item.path, resume) {
+                log::error!("Failed to play {}: {e}", item.path.display());
+                self.anim.show_toast("无法打开该媒体文件");
+            } else if let Some(sec) = resume {
+                self.anim
+                    .show_toast(format!("已从 {} 续播", fmt_time(sec)));
+            }
+        }
+        if let Some(ref w) = self.window {
+            w.set_title(&format!("{} — LiquidPlayer", item.title));
+            w.request_redraw();
+        }
+    }
+
+    fn open_file_and_play(&mut self, path: &Path) {
+        if is_subtitle_file(path) {
+            if let Some(ref mpv) = self.mpv {
+                if mpv.add_external_subtitle(path).is_ok() {
+                    self.anim.show_toast("已挂载外挂字幕");
+                }
+            }
+            return;
+        }
+        let idx = self.library.add_or_touch_path(path);
+        self.play_library_index(idx);
+    }
+
+    fn trigger_open_file_dialog(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("选择视频或字幕文件")
+            .add_filter(
+                "所有支持视频",
+                crate::library::VIDEO_EXTENSIONS,
+            )
+            .add_filter("外挂字幕", crate::library::SUBTITLE_EXTENSIONS)
+            .pick_files();
+
+        if let Some(files) = picked {
+            let mut first_vid_idx = None;
+            for f in files {
+                if is_subtitle_file(&f) {
+                    if let Some(ref mpv) = self.mpv {
+                        let _ = mpv.add_external_subtitle(&f);
+                    }
+                } else {
+                    let idx = self.library.add_or_touch_path(&f);
+                    if first_vid_idx.is_none() {
+                        first_vid_idx = Some(idx);
+                    }
+                }
+            }
+            if let Some(idx) = first_vid_idx {
+                self.play_library_index(idx);
+            }
+        }
+    }
+
+    fn trigger_open_folder_dialog(&mut self) {
+        if let Some(folder) = rfd::FileDialog::new().set_title("导入视频文件夹").pick_folder() {
+            if let Some(idx) = self.library.add_folder_shallow(&folder) {
+                self.anim.select_carousel(idx, self.library.items.len());
+                self.anim
+                    .show_toast(format!("已导入文件夹，共 {} 部", self.library.items.len()));
+            } else {
+                self.anim.show_toast("该目录未找到视频文件");
+            }
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        let Some(ref win) = self.window else {
+            return;
+        };
+        if win.fullscreen().is_some() {
+            win.set_fullscreen(None);
+            self.anim.chrome_reveal.set_target(1.0);
+            win.set_cursor_visible(true);
+        } else {
+            win.set_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        self.last_input_instant = Instant::now();
+    }
+
+    fn handle_widget_click(&mut self, id: WidgetId, event_loop: &ActiveEventLoop) {
+        self.anim.pulse_press(id);
+        match id {
+            WidgetId::TopModeEfficiency => {
+                self.anim.set_home_style(HomeStyle::Efficiency);
+            }
+            WidgetId::TopModeVinyl => {
+                self.anim.set_home_style(HomeStyle::VinylFlow);
+            }
+            WidgetId::TopThemeToggle => {
+                let next = self.anim.toggle_theme();
+                self.anim.show_toast(match next {
+                    GlassTheme::LiquidNative => "已切换：原生液态玻璃",
+                    GlassTheme::Candy => "已切换：糖果液态主题",
+                });
+            }
+            WidgetId::TopBackHome => {
+                self.save_current_progress();
+                if let Some(ref mpv) = self.mpv {
+                    mpv.stop_to_home();
+                }
+                self.anim.page = AppPage::Home;
+                self.anim.chrome_reveal.set_target(1.0);
+                if let Some(ref w) = self.window {
+                    if w.fullscreen().is_some() {
+                        w.set_fullscreen(None);
+                    }
+                    w.set_cursor_visible(true);
+                    w.set_title("LiquidPlayer");
+                }
+            }
+            WidgetId::TopOpenFile | WidgetId::HeroOpenVideo => {
+                self.trigger_open_file_dialog();
+            }
+            WidgetId::TopOpenFolder | WidgetId::HeroOpenFolder => {
+                self.trigger_open_folder_dialog();
+            }
+            WidgetId::TopPlaylistToggle | WidgetId::DrawerToggle => {
+                self.anim.drawer_open = !self.anim.drawer_open;
+                self.anim
+                    .drawer_reveal
+                    .set_target(if self.anim.drawer_open { 1.0 } else { 0.0 });
+            }
+            WidgetId::WinMinimize => {
+                if let Some(ref w) = self.window {
+                    w.set_minimized(true);
+                }
+            }
+            WidgetId::WinMaximize => {
+                if let Some(ref w) = self.window {
+                    if w.fullscreen().is_some() {
+                        w.set_fullscreen(None);
+                    } else {
+                        w.set_maximized(!w.is_maximized());
+                    }
+                }
+            }
+            WidgetId::WinClose => {
+                self.save_current_progress();
+                self.library.save();
+                event_loop.exit();
+            }
+            WidgetId::GridCard(idx) | WidgetId::DrawerItem(idx) => {
+                self.play_library_index(idx);
+            }
+            WidgetId::VinylCard(idx) => {
+                let count = self.library.items.len();
+                if idx == self.anim.selected_idx
+                    && (self.anim.carousel_pos.value - idx as f32).abs() < 0.25
+                {
+                    self.play_library_index(idx);
+                } else {
+                    self.anim.select_carousel(idx, count);
+                }
+            }
+            WidgetId::VinylPlayCurrent => {
+                let idx = self.anim.selected_idx;
+                self.play_library_index(idx);
+            }
+            WidgetId::VinylPrev => {
+                if self.anim.selected_idx > 0 {
+                    self.anim
+                        .select_carousel(self.anim.selected_idx - 1, self.library.items.len());
+                }
+            }
+            WidgetId::VinylNext => {
+                let n = self.library.items.len();
+                if self.anim.selected_idx + 1 < n {
+                    self.anim.select_carousel(self.anim.selected_idx + 1, n);
+                }
+            }
+            WidgetId::PlayToggle => {
+                if let Some(ref mpv) = self.mpv {
+                    mpv.toggle_pause();
+                }
+            }
+            WidgetId::PrevTrack => {
+                self.play_adjacent(-1);
+            }
+            WidgetId::NextTrack => {
+                self.play_adjacent(1);
+            }
+            WidgetId::MuteToggle => {
+                if let Some(ref mpv) = self.mpv {
+                    mpv.toggle_mute();
+                    let st = mpv.state_snapshot();
+                    self.anim.show_toast(if !st.muted { "已静音" } else { "取消静音" });
+                }
+            }
+            WidgetId::SpeedCycle => {
+                if let Some(ref mpv) = self.mpv {
+                    let cur = mpv.state_snapshot().speed;
+                    let pos = SPEED_PRESETS
+                        .iter()
+                        .position(|&x| (x - cur).abs() < 0.08)
+                        .unwrap_or(2);
+                    let next_sp = SPEED_PRESETS[(pos + 1) % SPEED_PRESETS.len()];
+                    mpv.set_speed(next_sp);
+                    self.anim.show_toast(format!("倍速 {next_sp}x"));
+                }
+            }
+            WidgetId::AudioTrackCycle => {
+                if let Some(ref mpv) = self.mpv {
+                    let aid = mpv.cycle_audio_track();
+                    self.anim.show_toast(format!("音轨: {aid}"));
+                }
+            }
+            WidgetId::SubTrackCycle => {
+                if let Some(ref mpv) = self.mpv {
+                    let sid = mpv.cycle_subtitle_track();
+                    self.anim.show_toast(format!("字幕: {sid}"));
+                }
+            }
+            WidgetId::FullscreenToggle => {
+                self.toggle_fullscreen();
+            }
+            WidgetId::SeekBar | WidgetId::VolumeBar => {}
+        }
+    }
+
+    fn play_adjacent(&mut self, delta: isize) {
+        let count = self.library.items.len();
+        if count == 0 {
+            return;
+        }
+        let cur = self.active_play_idx.unwrap_or(self.anim.selected_idx) as isize;
+        let next = cur + delta;
+        if next >= 0 && (next as usize) < count {
+            self.save_current_progress();
+            self.play_library_index(next as usize);
+        } else {
+            self.anim.show_toast(if delta < 0 {
+                "已是第一部"
+            } else {
+                "已是最后一部"
+            });
+        }
+    }
+
+    fn update_seek_from_mouse(&mut self, commit: bool) {
+        let Some(r) = self.seek_bar_rect else {
+            return;
+        };
+        let ratio = ((self.mouse_pos[0] - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+        self.anim.seek_preview_ratio = ratio;
+        if commit {
+            if let Some(ref mpv) = self.mpv {
+                let dur = mpv.state_snapshot().duration;
+                if dur > 0.1 {
+                    mpv.seek_absolute((ratio as f64) * dur);
+                }
+            }
+        }
+    }
+
+    fn update_volume_from_mouse(&mut self) {
+        let Some(r) = self.vol_bar_rect else {
+            return;
+        };
+        let ratio = ((self.mouse_pos[0] - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+        if let Some(ref mpv) = self.mpv {
+            let vol = (ratio as f64) * 100.0;
+            mpv.set_volume(vol);
+        }
+    }
+
+    fn save_current_progress(&mut self) {
+        if let (Some(idx), Some(ref mpv)) = (self.active_play_idx, &self.mpv) {
+            if let Some(item) = self.library.items.get(idx) {
+                let st = mpv.state_snapshot();
+                let path = item.path.clone();
+                if st.duration > 0.5 {
+                    self.library.update_progress(&path, st.time_pos, st.duration);
+                }
+            }
+        }
+    }
+
+    fn wake_chrome_on_activity(&mut self) {
+        self.last_input_instant = Instant::now();
+        if self.anim.chrome_reveal.target < 0.99 {
+            self.anim.chrome_reveal.set_target(1.0);
+        }
+        if let Some(ref w) = self.window {
+            w.set_cursor_visible(true);
+        }
+    }
+
+    fn hit_test_widget(&self, px: f32, py: f32) -> Option<WidgetId> {
+        let ui = self.last_ui.as_ref()?;
+        ui.hits
+            .iter()
+            .rev()
+            .find(|h| h.rect.contains(px, py))
+            .map(|h| h.id)
+    }
+
+    fn sync_cursor_icon(&self) {
+        let Some(ref win) = self.window else {
+            return;
+        };
+        if win.fullscreen().is_none() && !win.is_maximized() {
+            let sz = win.inner_size();
+            let border = (7.0 * win.scale_factor() as f32).max(6.0);
+            if let Some(dir) = hit_test_resize_border(
+                sz.width as f32,
+                sz.height as f32,
+                self.mouse_pos[0],
+                self.mouse_pos[1],
+                border,
+            ) {
+                let icon = match dir {
+                    ResizeDirection::East | ResizeDirection::West => CursorIcon::EwResize,
+                    ResizeDirection::North | ResizeDirection::South => CursorIcon::NsResize,
+                    ResizeDirection::NorthEast | ResizeDirection::SouthWest => {
+                        CursorIcon::NeswResize
+                    }
+                    ResizeDirection::NorthWest | ResizeDirection::SouthEast => {
+                        CursorIcon::NwseResize
+                    }
+                };
+                win.set_cursor(icon);
+                return;
+            }
+        }
+
+        if self.hovered_widget.is_some()
+            || self.anim.dragging_seek
+            || self.anim.dragging_volume
+            || self.anim.dragging_carousel
+        {
+            win.set_cursor(CursorIcon::Pointer);
+        } else {
+            win.set_cursor(CursorIcon::Default);
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::VideoFrameReady => {
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        let attrs = Window::default_attributes()
+            .with_title("LiquidPlayer")
+            .with_decorations(false)
+            .with_inner_size(LogicalSize::new(1180.0, 720.0))
+            .with_min_inner_size(LogicalSize::new(720.0, 460.0));
+
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("Failed to create window: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        let gpu = match GpuContext::new(Arc::clone(&window), event_loop) {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                log::error!("GPU initialization failed: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        let renderer = LiquidRenderer::new(&gpu);
+        let proxy = self.event_proxy.clone();
+        let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = proxy.send_event(UserEvent::VideoFrameReady);
+        });
+        let mpv = match MpvEngine::new_with_gpu(
+            gpu.adapter_info.vendor,
+            gpu.adapter_info.device,
+            gpu.zero_copy_capable,
+            Some(wake_cb),
+        ) {
+            Ok(engine) => Some(engine),
+            Err(err) => {
+                log::error!("libmpv initialization error: {err}");
+                self.anim.show_toast("未找到 libmpv-2.dll");
+                None
+            }
+        };
+
+        let toast_msg = if mpv.as_ref().map(|m| m.is_zero_copy()).unwrap_or(false) {
+            format!("{} 零拷贝硬解 · HDR/杜比就绪", gpu.backend_label)
+        } else {
+            format!("{} 液态玻璃引擎已就绪", gpu.backend_label)
+        };
+        self.anim.show_toast(toast_msg);
+
+        self.window = Some(window);
+        self.gpu = Some(gpu);
+        self.renderer = Some(renderer);
+        self.mpv = mpv;
+
+        if let Some(start_path) = self.startup_file.take() {
+            if start_path.exists() {
+                self.open_file_and_play(&start_path);
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: winit::window::WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => {
+                self.save_current_progress();
+                self.library.save();
+                event_loop.exit();
+            }
+
+            WindowEvent::Resized(new_size) => {
+                if let (Some(ref mut gpu), Some(ref mut renderer)) =
+                    (&mut self.gpu, &mut self.renderer)
+                {
+                    gpu.resize(new_size.width, new_size.height);
+                    renderer.notify_resized(gpu);
+                }
+                if self.anim.page == AppPage::Playing {
+                    self.sync_zero_copy_ring(new_size.width, new_size.height);
+                }
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+
+            WindowEvent::DroppedFile(path) => {
+                self.wake_chrome_on_activity();
+                if path.is_dir() {
+                    if let Some(idx) = self.library.add_folder_shallow(&path) {
+                        self.play_library_index(idx);
+                    }
+                } else if is_video_file(&path) || is_subtitle_file(&path) {
+                    self.open_file_and_play(&path);
+                } else {
+                    self.anim.show_toast("不支持的文件格式");
+                }
+            }
+
+            WindowEvent::CursorMoved {
+                position: PhysicalPosition { x, y },
+                ..
+            } => {
+                self.mouse_pos = [x as f32, y as f32];
+                self.wake_chrome_on_activity();
+
+                if self.anim.dragging_seek {
+                    self.update_seek_from_mouse(false);
+                } else if self.anim.dragging_volume {
+                    self.update_volume_from_mouse();
+                } else if self.anim.dragging_carousel && !self.library.items.is_empty() {
+                    let dx = self.mouse_pos[0] - self.anim.carousel_drag_last_x;
+                    self.anim.carousel_drag_last_x = self.mouse_pos[0];
+                    self.anim.carousel_drag_moved += dx.abs();
+                    let max_idx = (self.library.items.len() - 1) as f32;
+                    let sensitivity = 230.0;
+                    let next_pos =
+                        (self.anim.carousel_pos.value - dx / sensitivity).clamp(-0.35, max_idx + 0.35);
+                    self.anim.carousel_pos.value = next_pos;
+                    self.anim.carousel_pos.target = next_pos;
+                    self.anim.selected_idx =
+                        (next_pos.round() as isize).clamp(0, max_idx as isize) as usize;
+                } else {
+                    self.hovered_widget = self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]);
+                }
+
+                self.sync_cursor_icon();
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.wake_chrome_on_activity();
+
+                // 1. Frameless 8-way window resize borders
+                if let Some(ref win) = self.window {
+                    if win.fullscreen().is_none() && !win.is_maximized() {
+                        let sz = win.inner_size();
+                        let border = (7.0 * win.scale_factor() as f32).max(6.0);
+                        if let Some(dir) = hit_test_resize_border(
+                            sz.width as f32,
+                            sz.height as f32,
+                            self.mouse_pos[0],
+                            self.mouse_pos[1],
+                            border,
+                        ) {
+                            let _ = win.drag_resize_window(dir);
+                            return;
+                        }
+                    }
+                }
+
+                // 2. Hit-test UI widgets
+                let hit = self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]);
+                self.anim.active_pressed = hit;
+
+                match hit {
+                    Some(WidgetId::SeekBar) => {
+                        self.anim.dragging_seek = true;
+                        self.update_seek_from_mouse(true);
+                        return;
+                    }
+                    Some(WidgetId::VolumeBar) => {
+                        self.anim.dragging_volume = true;
+                        self.update_volume_from_mouse();
+                        return;
+                    }
+                    Some(WidgetId::VinylCard(_)) => {
+                        self.anim.dragging_carousel = true;
+                        self.anim.carousel_drag_last_x = self.mouse_pos[0];
+                        self.anim.carousel_drag_moved = 0.0;
+                        return;
+                    }
+                    Some(_) => {
+                        if let Some(ref w) = self.window {
+                            w.request_redraw();
+                        }
+                        return;
+                    }
+                    None => {}
+                }
+
+                // 3. Top Liquid Glass bar drag / double-click maximize
+                let in_top_bar = self
+                    .last_ui
+                    .as_ref()
+                    .map(|u| u.top_drag_bar.contains(self.mouse_pos[0], self.mouse_pos[1]))
+                    .unwrap_or(false);
+
+                let now = Instant::now();
+                let is_double_click = self
+                    .last_click_instant
+                    .map(|prev| now.duration_since(prev).as_millis() < 310)
+                    .unwrap_or(false);
+
+                if in_top_bar {
+                    if is_double_click {
+                        self.last_click_instant = None;
+                        if let Some(ref w) = self.window {
+                            w.set_maximized(!w.is_maximized());
+                        }
+                    } else {
+                        self.last_click_instant = Some(now);
+                        if let Some(ref w) = self.window {
+                            let _ = w.drag_window();
+                        }
+                    }
+                    return;
+                }
+
+                // 4. Empty stage / video area interaction
+                if self.anim.page == AppPage::Home && self.anim.home_style == HomeStyle::VinylFlow {
+                    self.anim.dragging_carousel = true;
+                    self.anim.carousel_drag_last_x = self.mouse_pos[0];
+                    self.anim.carousel_drag_moved = 0.0;
+                } else if self.anim.page == AppPage::Playing {
+                    if is_double_click {
+                        self.last_click_instant = None;
+                        self.toggle_fullscreen();
+                    } else {
+                        self.last_click_instant = Some(now);
+                    }
+                }
+            }
+
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if self.anim.dragging_seek {
+                    self.update_seek_from_mouse(true);
+                    self.anim.dragging_seek = false;
+                }
+                if self.anim.dragging_volume {
+                    self.anim.dragging_volume = false;
+                }
+
+                let was_carousel_drag =
+                    self.anim.dragging_carousel && self.anim.carousel_drag_moved > 8.0;
+                if self.anim.dragging_carousel {
+                    self.anim.dragging_carousel = false;
+                    let n = self.library.items.len();
+                    if n > 0 {
+                        let snapped =
+                            (self.anim.carousel_pos.value.round() as isize).clamp(0, n as isize - 1)
+                                as usize;
+                        self.anim.select_carousel(snapped, n);
+                    }
+                }
+
+                let pressed = self.anim.active_pressed.take();
+                if !was_carousel_drag {
+                    let released_over = self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]);
+                    if let (Some(p), Some(r)) = (pressed, released_over) {
+                        if p == r {
+                            self.handle_widget_click(r, event_loop);
+                        }
+                    }
+                }
+
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.wake_chrome_on_activity();
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => {
+                        if dx.abs() > dy.abs() {
+                            -dx
+                        } else {
+                            dy
+                        }
+                    }
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        let v = if pos.x.abs() > pos.y.abs() {
+                            -pos.x
+                        } else {
+                            pos.y
+                        };
+                        (v / 48.0) as f32
+                    }
+                };
+
+                if self.anim.page == AppPage::Home {
+                    match self.anim.home_style {
+                        HomeStyle::Efficiency => {
+                            let next = (self.anim.grid_scroll.target - steps * 88.0)
+                                .clamp(0.0, self.anim.grid_max_scroll);
+                            self.anim.grid_scroll.set_target(next);
+                        }
+                        HomeStyle::VinylFlow => {
+                            let n = self.library.items.len();
+                            if n > 0 && steps.abs() > 0.15 {
+                                let next_idx = if steps < 0.0 {
+                                    (self.anim.selected_idx + 1).min(n - 1)
+                                } else {
+                                    self.anim.selected_idx.saturating_sub(1)
+                                };
+                                self.anim.select_carousel(next_idx, n);
+                            }
+                        }
+                    }
+                } else if let Some(ref mpv) = self.mpv {
+                    let cur_v = mpv.state_snapshot().volume;
+                    let next_v = (cur_v + (steps as f64) * 5.0).clamp(0.0, 130.0);
+                    mpv.set_volume(next_v);
+                    self.anim.show_toast(format!("音量 {:.0}%", next_v));
+                }
+
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+
+            WindowEvent::KeyboardInput { event: key_ev, .. } => {
+                if key_ev.state != ElementState::Pressed {
+                    return;
+                }
+                self.wake_chrome_on_activity();
+
+                let PhysicalKey::Code(code) = key_ev.physical_key else {
+                    return;
+                };
+                match code {
+                    KeyCode::Tab => {
+                        if self.anim.page == AppPage::Home {
+                            self.anim.toggle_home_style();
+                        } else {
+                            self.handle_widget_click(WidgetId::TopBackHome, event_loop);
+                        }
+                    }
+                    KeyCode::Space => {
+                        if self.anim.page == AppPage::Playing {
+                            if let Some(ref mpv) = self.mpv {
+                                mpv.toggle_pause();
+                            }
+                        } else {
+                            let idx = self.anim.selected_idx;
+                            self.play_library_index(idx);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if self.anim.page == AppPage::Home {
+                            let idx = self.anim.selected_idx;
+                            self.play_library_index(idx);
+                        } else {
+                            self.toggle_fullscreen();
+                        }
+                    }
+                    KeyCode::KeyF => {
+                        self.toggle_fullscreen();
+                    }
+                    KeyCode::Escape => {
+                        if let Some(ref w) = self.window {
+                            if w.fullscreen().is_some() {
+                                w.set_fullscreen(None);
+                                return;
+                            }
+                        }
+                        if self.anim.drawer_open {
+                            self.anim.drawer_open = false;
+                            self.anim.drawer_reveal.set_target(0.0);
+                        } else if self.anim.page == AppPage::Playing {
+                            self.handle_widget_click(WidgetId::TopBackHome, event_loop);
+                        }
+                    }
+                    KeyCode::KeyO => {
+                        self.trigger_open_file_dialog();
+                    }
+                    KeyCode::KeyT => {
+                        self.handle_widget_click(WidgetId::TopThemeToggle, event_loop);
+                    }
+                    KeyCode::PageUp => {
+                        if self.anim.page == AppPage::Playing {
+                            self.play_adjacent(-1);
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if self.anim.page == AppPage::Playing {
+                            self.play_adjacent(1);
+                        }
+                    }
+                    KeyCode::KeyM => {
+                        self.handle_widget_click(WidgetId::MuteToggle, event_loop);
+                    }
+                    KeyCode::KeyA => {
+                        self.handle_widget_click(WidgetId::AudioTrackCycle, event_loop);
+                    }
+                    KeyCode::KeyS => {
+                        self.handle_widget_click(WidgetId::SubTrackCycle, event_loop);
+                    }
+                    KeyCode::ArrowLeft => {
+                        if self.anim.page == AppPage::Playing {
+                            if let Some(ref mpv) = self.mpv {
+                                mpv.seek_relative(-5.0);
+                                self.anim.show_toast("快退 5 秒");
+                            }
+                        } else if self.anim.selected_idx > 0 {
+                            self.anim.select_carousel(
+                                self.anim.selected_idx - 1,
+                                self.library.items.len(),
+                            );
+                        }
+                    }
+                    KeyCode::ArrowRight => {
+                        if self.anim.page == AppPage::Playing {
+                            if let Some(ref mpv) = self.mpv {
+                                mpv.seek_relative(5.0);
+                                self.anim.show_toast("快进 5 秒");
+                            }
+                        } else {
+                            let n = self.library.items.len();
+                            if self.anim.selected_idx + 1 < n {
+                                self.anim.select_carousel(self.anim.selected_idx + 1, n);
+                            }
+                        }
+                    }
+                    KeyCode::ArrowUp => {
+                        if let Some(ref mpv) = self.mpv {
+                            let v = (mpv.state_snapshot().volume + 5.0).clamp(0.0, 130.0);
+                            mpv.set_volume(v);
+                            self.anim.show_toast(format!("音量 {:.0}%", v));
+                        }
+                    }
+                    KeyCode::ArrowDown => {
+                        if let Some(ref mpv) = self.mpv {
+                            let v = (mpv.state_snapshot().volume - 5.0).clamp(0.0, 130.0);
+                            mpv.set_volume(v);
+                            self.anim.show_toast(format!("音量 {:.0}%", v));
+                        }
+                    }
+                    _ => {}
+                }
+
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                let dt = now.duration_since(self.last_tick).as_secs_f32();
+                self.last_tick = now;
+                let elapsed = now.duration_since(self.boot_instant).as_secs_f32();
+
+                // Check EOF auto-advance & sync zero-copy ring before borrowing gpu/renderer
+                {
+                    let snap = self
+                        .mpv
+                        .as_ref()
+                        .map(|m| m.state_snapshot())
+                        .unwrap_or_default();
+                    if self.anim.page == AppPage::Playing && snap.eof_reached && !self.eof_handled {
+                        self.eof_handled = true;
+                        if let Some(idx) = self.active_play_idx {
+                            if idx + 1 < self.library.items.len() {
+                                self.save_current_progress();
+                                self.play_library_index(idx + 1);
+                                self.anim.show_toast("自动连播下一部");
+                            }
+                        }
+                    } else if self.anim.page == AppPage::Playing {
+                        if let Some(cur_sz) = self.window.as_ref().map(|w| w.inner_size()) {
+                            self.sync_zero_copy_ring(cur_sz.width, cur_sz.height);
+                        }
+                    }
+                }
+
+                let (Some(ref win), Some(ref mut gpu), Some(ref mut renderer)) =
+                    (&self.window, &mut self.gpu, &mut self.renderer)
+                else {
+                    return;
+                };
+
+                // 1. Drain newly extracted cover art thumbnails from background worker
+                while let Ok(ready) = self.library.ready_rx.try_recv() {
+                    renderer.upload_cover_art(gpu, ready.id, ready.width, ready.height, &ready.rgba);
+                    self.library.apply_thumb_ready(&ready);
+                }
+
+                // 2. Upload newly decoded video frame from libmpv worker if generation advanced
+                let playback = self
+                    .mpv
+                    .as_ref()
+                    .map(|m| m.state_snapshot())
+                    .unwrap_or_default();
+
+                let mut zero_copy_mode = false;
+                if let Some(ref mpv) = self.mpv {
+                    let cur_gen = mpv.frame_generation();
+                    if mpv.is_zero_copy() {
+                        if mpv.zero_copy_has_frame() {
+                            zero_copy_mode = true;
+                            renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
+                        }
+                        if cur_gen != self.last_uploaded_gen {
+                            self.last_uploaded_gen = cur_gen;
+                        }
+                    } else if cur_gen != self.last_uploaded_gen {
+                        if let Some(vf) = mpv.latest_frame() {
+                            renderer.upload_video_frame(
+                                gpu,
+                                vf.width,
+                                vf.height,
+                                vf.padded_bytes_per_row,
+                                &vf.pixels,
+                            );
+                            self.live_video_colors = Some((vf.primary_rgb, vf.secondary_rgb));
+                            self.last_uploaded_gen = vf.generation;
+                        }
+                    }
+                }
+
+                // 3. Auto-hide floating chrome after 2.8s of mouse inactivity during active playback
+                if self.anim.page == AppPage::Playing
+                    && !playback.paused
+                    && !self.anim.drawer_open
+                    && !self.anim.dragging_seek
+                    && !self.anim.dragging_volume
+                    && now.duration_since(self.last_input_instant).as_secs_f32() > 2.8
+                {
+                    if self.anim.chrome_reveal.target > 0.01 {
+                        self.anim.chrome_reveal.set_target(0.0);
+                        win.set_cursor_visible(false);
+                    }
+                }
+
+                // 4. Periodically persist resume progress
+                if self.anim.page == AppPage::Playing
+                    && now.duration_since(self.last_progress_save).as_secs_f32() > 2.5
+                {
+                    self.last_progress_save = now;
+                    if let Some(idx) = self.active_play_idx {
+                        if let Some(item) = self.library.items.get(idx) {
+                            let p = item.path.clone();
+                            self.library
+                                .update_progress(&p, playback.time_pos, playback.duration);
+                        }
+                    }
+                }
+
+                // 5. Advance RK4 physical springs
+                let spring_active = self.anim.step(
+                    dt,
+                    self.hovered_widget,
+                    &self.library.items,
+                    self.live_video_colors,
+                );
+
+                // 6. Build declarative UI geometry & render 4-pass Vulkan Liquid Glass frame
+                let sz = win.inner_size();
+                let dpi = win.scale_factor() as f32;
+                let is_fs = win.fullscreen().is_some() || win.is_maximized();
+
+                let built = build_ui_frame(
+                    sz.width as f32,
+                    sz.height as f32,
+                    dpi,
+                    is_fs,
+                    gpu.backend_label,
+                    &mut self.anim,
+                    &self.library.items,
+                    &playback,
+                    self.active_play_idx,
+                );
+
+                self.seek_bar_rect = built
+                    .hits
+                    .iter()
+                    .find(|h| h.id == WidgetId::SeekBar)
+                    .map(|h| h.rect);
+                self.vol_bar_rect = built
+                    .hits
+                    .iter()
+                    .find(|h| h.id == WidgetId::VolumeBar)
+                    .map(|h| h.rect);
+
+                let scene = FrameScene {
+                    time: elapsed,
+                    dpi_scale: dpi,
+                    mouse_pos: self.mouse_pos,
+                    theme: self.anim.theme,
+                    content_clip_y: built.content_clip_y,
+                    is_video_mode: self.anim.page == AppPage::Playing,
+                    zero_copy_video: zero_copy_mode,
+                    video_rect: built.video_rect,
+                    video_corner_radius: built.video_corner_radius,
+                    primary_color: self.anim.ambient_primary.value(),
+                    secondary_color: self.anim.ambient_secondary.value(),
+                    ambient_intensity: if self.anim.page == AppPage::Playing {
+                        0.30
+                    } else {
+                        0.48
+                    },
+                    cards: &built.cards,
+                    panels: &built.panels,
+                    labels: &built.labels,
+                };
+
+                if let Err(e) = renderer.render_frame(gpu, &scene) {
+                    log::warn!("render_frame error: {e}");
+                }
+                self.rendered_frames += 1;
+                self.last_ui = Some(built);
+
+                // Keep continuous redraws only while springs animate or VinylFlow disc spins;
+                // during active video playback, `UserEvent::VideoFrameReady` wakes the loop per decoded frame.
+                let keep_animating = spring_active
+                    || (self.anim.page == AppPage::Home
+                        && self.anim.home_style == HomeStyle::VinylFlow);
+                if keep_animating {
+                    win.request_redraw();
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(limit_ms) = self.smoke_exit_after_ms {
+            let deadline = self.boot_instant + std::time::Duration::from_millis(limit_ms);
+            if Instant::now() >= deadline {
+                if !self.smoke_exited {
+                    self.smoke_exited = true;
+                    let perf = self
+                        .mpv
+                        .as_ref()
+                        .map(|m| m.perf_summary())
+                        .unwrap_or_default();
+                    let backend = self
+                        .gpu
+                        .as_ref()
+                        .map(|g| g.backend_label)
+                        .unwrap_or("none");
+                    log::info!(
+                        "Smoke test completed cleanly: rendered_frames={}, mpv_frame_gen={}, {}, backend={}",
+                        self.rendered_frames,
+                        self.last_uploaded_gen,
+                        perf,
+                        backend
+                    );
+                    self.library.save();
+                }
+                event_loop.exit();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            }
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}

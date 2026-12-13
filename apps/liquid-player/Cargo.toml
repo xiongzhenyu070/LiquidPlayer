@@ -1,0 +1,20 @@
+[package]
+name = "liquid-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+liquid-glass = { path = "../../crates/liquid-glass" }
+mpv-bridge = { path = "../../crates/mpv-bridge" }
+wgpu.workspace = true
+glyphon.workspace = true
+winit.workspace = true
+image.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+directories.workspace = true
+pollster.workspace = true
+log.workspace = true
+env_logger.workspace = true

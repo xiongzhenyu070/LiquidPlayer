@@ -1,0 +1,451 @@
+// Pass 3: Authentic Apple-style Liquid Glass compositor (Snell refraction, Cauchy chromatic dispersion,
+// Dual-Kawase backdrop Gaussian sampling, adaptive underlying color extraction, Fresnel specular rim,
+// pointer-following sheen, and crisp vector SDF icons).
+
+struct GlassGlobals {
+    screen_size: vec2<f32>,
+    mouse_pos: vec2<f32>,
+    time: f32,
+    dpi_scale: f32,
+    theme_mode: f32, // 0.0 = LiquidNative, 1.0 = Candy
+    _pad0: f32,
+};
+
+struct GlassPanel {
+    @location(0) rect: vec4<f32>,        // [x, y, w, h] in physical pixels
+    @location(1) style: vec4<f32>,       // [corner_radius, ior_strength, blur_mix, opacity]
+    @location(2) tint: vec4<f32>,        // [r, g, b, tint_strength]
+    @location(3) interaction: vec4<f32>, // [hover, press, glow, shadow_strength]
+    @location(4) icon_info: vec4<f32>,   // [icon_id, icon_scale, progress_fill, active_flag]
+};
+
+@group(0) @binding(0) var scene_tex: texture_2d<f32>;
+@group(0) @binding(1) var blur_tex: texture_2d<f32>;
+@group(0) @binding(2) var linear_sampler: sampler;
+@group(0) @binding(3) var<uniform> u_glob: GlassGlobals;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) frag_px: vec2<f32>,
+    @location(1) rect: vec4<f32>,
+    @location(2) style: vec4<f32>,
+    @location(3) tint: vec4<f32>,
+    @location(4) interaction: vec4<f32>,
+    @location(5) icon_info: vec4<f32>,
+};
+
+@vertex
+fn vs_glass(@builtin(vertex_index) vid: u32, inst: GlassPanel) -> VsOut {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0)
+    );
+    let q = quad[vid];
+    let dpi = max(u_glob.dpi_scale, 1.0);
+    let margin = 28.0 * dpi;
+
+    let hover = inst.interaction.x;
+    let press = inst.interaction.y;
+    var scale_xy = vec2<f32>(1.0 - press * 0.045 + hover * 0.012);
+    if (u_glob.theme_mode < 0.5) {
+        // bilalgursen/liquid-glass asynchronous X/Y jelly spring scaling on hover/press
+        scale_xy = vec2<f32>(
+            1.0 + hover * 0.022 - press * 0.032,
+            1.0 + hover * 0.015 - press * 0.028
+        );
+    }
+
+    let center = inst.rect.xy + inst.rect.zw * 0.5;
+    let scaled_size = inst.rect.zw * scale_xy;
+    let scaled_rect = vec4<f32>(center - scaled_size * 0.5, scaled_size);
+
+    let expanded_min = scaled_rect.xy - vec2<f32>(margin);
+    let expanded_size = scaled_rect.zw + vec2<f32>(margin * 2.0);
+    let px = expanded_min + q * expanded_size;
+
+    let ndc_x = (px.x / max(u_glob.screen_size.x, 1.0)) * 2.0 - 1.0;
+    let ndc_y = 1.0 - (px.y / max(u_glob.screen_size.y, 1.0)) * 2.0;
+
+    var out: VsOut;
+    out.pos = vec4<f32>(ndc_x, ndc_y, 0.0, 1.0);
+    out.frag_px = px;
+    out.rect = scaled_rect;
+    out.style = inst.style;
+    out.tint = inst.tint;
+    out.interaction = inst.interaction;
+    out.icon_info = inst.icon_info;
+    return out;
+}
+
+fn sd_round_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+    let rr = min(r, min(b.x, b.y));
+    let q = abs(p) - b + vec2<f32>(rr);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - rr;
+}
+
+// Convex bevel height profile ported from bilalgursen/liquid-glass
+fn glass_height(d: f32, bevel: f32) -> f32 {
+    let t = pow(clamp(-d / max(bevel, 1.0), 0.0, 1.0), 1.0 / 1.4);
+    return sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
+}
+
+fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+fn sd_triangle_equilateral(p_in: vec2<f32>, r: f32) -> f32 {
+    let k = sqrt(3.0);
+    var p = vec2<f32>(abs(p_in.x) - r, p_in.y + r / k);
+    if (p.x + k * p.y > 0.0) {
+        p = vec2<f32>(p.x - k * p.y, -k * p.x - p.y) * 0.5;
+    }
+    p.x -= clamp(p.x, -2.0 * r, 0.0);
+    return -length(p) * sign(p.y);
+}
+
+// Crisp vector SDF icons rendered directly inside Liquid Glass buttons (zero font/emoji dependency)
+// Icon IDs:
+// 1 = Play, 2 = Pause, 3 = Folder/Open, 4 = Playlist, 5 = Fullscreen,
+// 6 = Volume, 7 = Mute, 8 = Minimize, 9 = Maximize, 10 = Close,
+// 11 = Grid (Efficiency), 12 = Vinyl Disc (CoverFlow), 13 = Back Arrow,
+// 14 = Audio Wave, 15 = Subtitle CC
+fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
+    let p = p_raw;
+    var d = 1e5;
+
+    if (icon_id == 1) {
+        // Play triangle (pointing right)
+        let pr = vec2<f32>(p.y, -(p.x - 0.08));
+        d = sd_triangle_equilateral(pr, 0.50) - 0.05;
+    } else if (icon_id == 2) {
+        // Pause twin bars
+        let d1 = sd_round_box(p - vec2<f32>(-0.24, 0.0), vec2<f32>(0.11, 0.46), 0.06);
+        let d2 = sd_round_box(p - vec2<f32>(0.24, 0.0), vec2<f32>(0.11, 0.46), 0.06);
+        d = min(d1, d2);
+    } else if (icon_id == 3) {
+        // Folder icon
+        let body = sd_round_box(p - vec2<f32>(0.0, 0.08), vec2<f32>(0.54, 0.36), 0.09);
+        let tab = sd_round_box(p - vec2<f32>(-0.24, -0.26), vec2<f32>(0.24, 0.12), 0.06);
+        let u = min(body, tab);
+        d = abs(u) - 0.055;
+    } else if (icon_id == 4) {
+        // Playlist three horizontal pills
+        let l1 = sd_segment(p, vec2<f32>(-0.42, -0.30), vec2<f32>(0.44, -0.30)) - 0.065;
+        let l2 = sd_segment(p, vec2<f32>(-0.42, 0.0), vec2<f32>(0.44, 0.0)) - 0.065;
+        let l3 = sd_segment(p, vec2<f32>(-0.42, 0.30), vec2<f32>(0.22, 0.30)) - 0.065;
+        d = min(l1, min(l2, l3));
+    } else if (icon_id == 5) {
+        // Fullscreen four corners
+        let q = abs(p);
+        let h_bar = sd_segment(q, vec2<f32>(0.18, 0.46), vec2<f32>(0.46, 0.46)) - 0.055;
+        let v_bar = sd_segment(q, vec2<f32>(0.46, 0.18), vec2<f32>(0.46, 0.46)) - 0.055;
+        d = min(h_bar, v_bar);
+    } else if (icon_id == 6 || icon_id == 7) {
+        // Speaker cone + waves / mute cross
+        let box_d = sd_round_box(p - vec2<f32>(-0.34, 0.0), vec2<f32>(0.14, 0.20), 0.04);
+        let cone = sd_triangle_equilateral(vec2<f32>(-p.y, p.x + 0.12), 0.36);
+        let spk = min(box_d, max(cone, p.x - 0.04));
+        if (icon_id == 6) {
+            let r = length(p - vec2<f32>(-0.02, 0.0));
+            let arc1 = max(abs(r - 0.28) - 0.045, -(p.x - 0.04));
+            let arc2 = max(abs(r - 0.48) - 0.045, -(p.x - 0.12));
+            d = min(spk, min(arc1, arc2));
+        } else {
+            let x1 = sd_segment(p, vec2<f32>(0.16, -0.22), vec2<f32>(0.48, 0.22)) - 0.05;
+            let x2 = sd_segment(p, vec2<f32>(0.16, 0.22), vec2<f32>(0.48, -0.22)) - 0.05;
+            d = min(spk, min(x1, x2));
+        }
+    } else if (icon_id == 8) {
+        // Minimize dash
+        d = sd_segment(p, vec2<f32>(-0.36, 0.0), vec2<f32>(0.36, 0.0)) - 0.055;
+    } else if (icon_id == 9) {
+        // Maximize rounded square
+        d = abs(sd_round_box(p, vec2<f32>(0.36, 0.36), 0.08)) - 0.05;
+    } else if (icon_id == 10) {
+        // Close X
+        let c1 = sd_segment(p, vec2<f32>(-0.32, -0.32), vec2<f32>(0.32, 0.32)) - 0.055;
+        let c2 = sd_segment(p, vec2<f32>(-0.32, 0.32), vec2<f32>(0.32, -0.32)) - 0.055;
+        d = min(c1, c2);
+    } else if (icon_id == 11) {
+        // 2x2 efficiency grid
+        let q = abs(p) - vec2<f32>(0.24, 0.24);
+        d = sd_round_box(q, vec2<f32>(0.16, 0.16), 0.05);
+    } else if (icon_id == 12) {
+        // Vinyl disc icon
+        let r = length(p);
+        let outer = abs(r - 0.44) - 0.055;
+        let groove = abs(r - 0.26) - 0.03;
+        let dot_c = r - 0.09;
+        d = min(outer, min(groove, dot_c));
+    } else if (icon_id == 13) {
+        // Back arrow <-
+        let shaft = sd_segment(p, vec2<f32>(-0.38, 0.0), vec2<f32>(0.42, 0.0)) - 0.055;
+        let w1 = sd_segment(p, vec2<f32>(-0.40, 0.0), vec2<f32>(-0.08, -0.32)) - 0.055;
+        let w2 = sd_segment(p, vec2<f32>(-0.40, 0.0), vec2<f32>(-0.08, 0.32)) - 0.055;
+        d = min(shaft, min(w1, w2));
+    } else if (icon_id == 14) {
+        // Audio equalizer bars
+        let b1 = sd_segment(p, vec2<f32>(-0.34, 0.22), vec2<f32>(-0.34, -0.18)) - 0.06;
+        let b2 = sd_segment(p, vec2<f32>(-0.11, 0.36), vec2<f32>(-0.11, -0.36)) - 0.06;
+        let b3 = sd_segment(p, vec2<f32>(0.12, 0.26), vec2<f32>(0.12, -0.26)) - 0.06;
+        let b4 = sd_segment(p, vec2<f32>(0.35, 0.16), vec2<f32>(0.35, -0.14)) - 0.06;
+        d = min(min(b1, b2), min(b3, b4));
+    } else if (icon_id == 15) {
+        // Subtitle frame + caption lines
+        let frame = abs(sd_round_box(p, vec2<f32>(0.50, 0.36), 0.09)) - 0.048;
+        let c1 = sd_segment(p, vec2<f32>(-0.30, 0.12), vec2<f32>(0.06, 0.12)) - 0.045;
+        let c2 = sd_segment(p, vec2<f32>(0.18, 0.12), vec2<f32>(0.30, 0.12)) - 0.045;
+        let c3 = sd_segment(p, vec2<f32>(-0.30, -0.08), vec2<f32>(-0.06, -0.08)) - 0.045;
+        d = min(frame, min(c1, min(c2, c3)));
+    }
+    return d;
+}
+
+@fragment
+fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
+    let center = in.rect.xy + in.rect.zw * 0.5;
+    let half_sz = max(in.rect.zw * 0.5, vec2<f32>(1.0));
+    let local_p = in.frag_px - center;
+    let radius = in.style.x;
+    let ior_strength = in.style.y;
+    let blur_mix = clamp(in.style.z, 0.0, 1.0);
+    let panel_opacity = clamp(in.style.w, 0.0, 1.0);
+
+    if (panel_opacity <= 0.002) {
+        discard;
+    }
+
+    let d = sd_round_box(local_p, half_sz, radius);
+    let hover = in.interaction.x;
+    let press = in.interaction.y;
+    let glow_boost = in.interaction.z;
+    let shadow_strength = in.interaction.w;
+
+    // Exterior soft dual-depth elevation shadow + subtle ambient rim bloom
+    if (d > 0.75) {
+        if (shadow_strength <= 0.001 && glow_boost <= 0.001) {
+            discard;
+        }
+        let dpi_s = max(u_glob.dpi_scale, 1.0);
+        let d_drop = sd_round_box(local_p - vec2<f32>(0.0, 6.0 * dpi_s), half_sz, radius);
+        let ny_s = local_p.y / max(half_sz.y, 1.0);
+        let v_fade = select(1.0, smoothstep(-0.1, 0.9, ny_s) * 0.92 + 0.08, u_glob.theme_mode < 0.5);
+        let near_s = exp(-max(d_drop, 0.0) * 0.22) * 0.24 * shadow_strength * v_fade;
+        let far_s = exp(-max(d_drop, 0.0) * 0.085) * 0.16 * shadow_strength * v_fade;
+        let glow_mul = select(0.22, 0.04, u_glob.theme_mode < 0.5);
+        let glow_a = exp(-max(d, 0.0) * 0.18) * glow_mul * glow_boost;
+        let total_a = clamp((near_s + far_s + glow_a) * panel_opacity, 0.0, 0.65);
+        if (total_a < 0.003) {
+            discard;
+        }
+        let glow_col = in.tint.rgb * (glow_a / max(total_a, 1e-4));
+        return vec4<f32>(glow_col, total_a);
+    }
+
+    let aa_mask = 1.0 - smoothstep(-0.75, 0.75, d);
+    let screen_uv = clamp(in.frag_px / max(u_glob.screen_size, vec2<f32>(1.0)), vec2<f32>(0.001), vec2<f32>(0.999));
+
+    // Analytic SDF gradient for curved optical glass bezel normal
+    let eps = 1.25;
+    let gx = sd_round_box(local_p + vec2<f32>(eps, 0.0), half_sz, radius)
+           - sd_round_box(local_p - vec2<f32>(eps, 0.0), half_sz, radius);
+    let gy = sd_round_box(local_p + vec2<f32>(0.0, eps), half_sz, radius)
+           - sd_round_box(local_p - vec2<f32>(0.0, eps), half_sz, radius);
+    let grad2 = normalize(vec2<f32>(gx, gy) + vec2<f32>(1e-6));
+
+    let dpi = max(u_glob.dpi_scale, 1.0);
+    let is_candy = step(0.5, u_glob.theme_mode);
+    let panel_uv = (local_p + half_sz) / max(in.rect.zw, vec2<f32>(1.0));
+    let inv_scr = 1.0 / max(u_glob.screen_size, vec2<f32>(1.0));
+    var glass_rgb = vec3<f32>(0.0);
+
+    if (is_candy < 0.5) {
+        // =========================================================================
+        // LiquidNative: 1:1 port of bilalgursen/liquid-glass clean optical glass
+        // =========================================================================
+        let bevel = clamp(min(half_sz.x, half_sz.y) * 0.42, 10.0 * dpi, 34.0 * dpi);
+        let h = glass_height(d, bevel);
+        let depth = clamp(1.0 - h, 0.0, 1.0);
+        let edge = 1.0 - smoothstep(0.0, bevel * 0.35, -d);
+        let dir = grad2;
+
+        // Subtle core lens magnification + curved rim refraction with delicate RGB split
+        let mag_scale = 1.0 / (0.045 * ior_strength * h + 1.0);
+        let base_uv = clamp((center + local_p * mag_scale) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let bend_px = -dir * (18.0 * ior_strength * dpi) * pow(edge, 1.6);
+        let split = 0.045;
+
+        let uv_r = clamp(base_uv + bend_px * (1.0 + split) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let uv_g = clamp(base_uv + bend_px * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let uv_b = clamp(base_uv + bend_px * (1.0 - split) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+
+        let sharp_refr = vec3<f32>(
+            textureSampleLevel(scene_tex, linear_sampler, uv_r, 0.0).r,
+            textureSampleLevel(scene_tex, linear_sampler, uv_g, 0.0).g,
+            textureSampleLevel(scene_tex, linear_sampler, uv_b, 0.0).b
+        );
+        let blurred_refr = vec3<f32>(
+            textureSampleLevel(blur_tex, linear_sampler, uv_r, 0.0).r,
+            textureSampleLevel(blur_tex, linear_sampler, uv_g, 0.0).g,
+            textureSampleLevel(blur_tex, linear_sampler, uv_b, 0.0).b
+        );
+
+        // Crystal-clear center (~22% soft frost) transitioning to razor-sharp refracted edge
+        let blur_w = clamp(blur_mix * 0.22 * (1.0 - pow(edge, 1.3)), 0.0, 0.24);
+        glass_rgb = mix(sharp_refr, blurred_refr, blur_w);
+
+        // Natural vibrancy (1.12x) without plastic over-saturation
+        let bg_luma = dot(blurred_refr, vec3<f32>(0.2126, 0.7152, 0.0722));
+        glass_rgb = max(mix(vec3<f32>(bg_luma), glass_rgb, 1.12), vec3<f32>(0.0));
+
+        // Top cool shadow + 3-layer inner glass-wall depth (eliminates flat grey mask look)
+        let ny = local_p.y / max(half_sz.y, 1.0);
+        let nx = local_p.x / max(half_sz.x, 1.0);
+        let top_v = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * 0.14 + 0.015;
+        glass_rgb *= (vec3<f32>(1.0) - vec3<f32>(1.0, 1.0, 0.72) * top_v * 0.45);
+
+        let up = clamp(-dir.y, 0.0, 1.0);
+        let right = clamp(dir.x, 0.0, 1.0);
+        let left = clamp(-dir.x, 0.0, 1.0);
+        let down = clamp(dir.y, 0.0, 1.0);
+        let inner = 0.065;
+        let inner_band = smoothstep(bevel * -0.19, bevel * -0.024, d);
+        glass_rgb *= (1.0 - clamp(inner_band * (up + left * 0.6 + right * 0.3 + down * 0.15) * inner * 2.2, 0.0, 0.55));
+        let deep_band = smoothstep(bevel * -0.73, bevel * -0.13, d);
+        glass_rgb *= (1.0 - clamp(deep_band * left * inner * 2.0, 0.0, 0.45));
+        let hx = (d + bevel * 0.45) / max(bevel * 0.26, 1.0);
+        let ring = exp(-hx * hx);
+        glass_rgb *= (1.0 - clamp(ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * inner * 1.5, 0.0, 0.45));
+
+        // Gentle adaptive darkening only over very bright backgrounds + whisper-light crystal tint
+        let bright_tame = smoothstep(0.58, 0.95, bg_luma) * 0.18;
+        glass_rgb = mix(glass_rgb, vec3<f32>(0.06, 0.07, 0.09), bright_tame);
+        glass_rgb = mix(glass_rgb, in.tint.rgb, clamp(in.tint.w * 0.38, 0.0, 0.35));
+
+        // Clean icy liquid slider fill
+        let prog = in.icon_info.z;
+        if (prog >= 0.0 && in.icon_info.w > 0.5) {
+            let fill_x = -half_sz.x + in.rect.z * clamp(prog, 0.0, 1.0);
+            let fill_mask = 1.0 - smoothstep(fill_x - 1.2, fill_x + 1.2, local_p.x);
+            let accent_fill = mix(vec3<f32>(0.90, 0.95, 1.0), vec3<f32>(1.0, 1.0, 1.0), panel_uv.x);
+            glass_rgb = mix(glass_rgb, accent_fill, fill_mask * 0.72);
+            let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.28 * step(0.005, prog);
+            glass_rgb += vec3<f32>(0.96, 0.99, 1.0) * tip_glow;
+        }
+
+        // Studio rimLine + cursor-aimed reflection + iOS 26 1.35px crisp diagonal bezel shine
+        let rim_w = 1.1 * dpi;
+        let rim_line = 1.0 - smoothstep(0.0, rim_w * 1.6, abs(d + rim_w * 1.8));
+        let studio = right * right * 0.72 + down * down * 0.22 + left * left * 0.50;
+        let to_mouse = normalize(in.frag_px - u_glob.mouse_pos + vec2<f32>(1e-4));
+        let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
+        let mouse_prox = exp(-mouse_dist * 0.0055);
+        let aimed_cos = clamp(dot(dir, -to_mouse), 0.0, 1.0);
+        let rim_dir = mix(studio, aimed_cos * aimed_cos * 0.95 + 0.15, mouse_prox * 0.55);
+        let norm_z = sqrt(max(1.0 - clamp(dot(dir * edge * 0.72, dir * edge * 0.72), 0.0, 0.95), 0.05));
+        let fresnel_n = pow(clamp(1.0 - norm_z, 0.0, 1.0), 5.0);
+        glass_rgb += vec3<f32>(0.98, 0.99, 1.0) * (rim_line * rim_dir * 0.38 + fresnel_n * 0.18);
+
+        let to_light = abs(dir.x + dir.y);
+        let along = max(-d, 0.0) / (1.35 * dpi * sqrt(max(1.0, to_light)));
+        if (along < 1.0) {
+            let shine_a = 0.42 * pow(min(1.0, to_light), 1.5) * (1.0 - pow(along, 1.5));
+            glass_rgb = mix(glass_rgb, vec3<f32>(1.0), clamp(shine_a * (0.75 + hover * 0.35), 0.0, 0.75));
+        }
+
+        // Subtle warm caustic near bottom rim
+        glass_rgb += vec3<f32>(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * 0.07;
+
+        // Press/hover internal gamma illumination (GLOW)
+        let glow_here = hover * 0.18 + press * 0.55 + glow_boost * 0.25;
+        if (glow_here > 0.005) {
+            let gl = max(dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.02);
+            glass_rgb *= pow(gl, 1.0 / (1.0 + glow_here)) / gl;
+        }
+    } else {
+        // =========================================================================
+        // Candy theme: preserved original vibrant blue-violet aurora glass
+        // =========================================================================
+        let bezel_px = clamp(min(half_sz.x, half_sz.y) * 0.52, 9.0, 26.0);
+        let edge_t = 1.0 - smoothstep(0.0, bezel_px, -d);
+        let lens_curve = pow(edge_t, 1.85);
+
+        let surface_n = normalize(vec3<f32>(grad2 * lens_curve * 0.82, 1.0));
+        let incident = vec3<f32>(0.0, 0.0, -1.0);
+        let refr_r = refract(incident, surface_n, 1.0 / (1.46 - 0.018));
+        let refr_g = refract(incident, surface_n, 1.0 / 1.46);
+        let refr_b = refract(incident, surface_n, 1.0 / (1.46 + 0.022));
+
+        let disp_px = (22.0 + hover * 5.0) * ior_strength * dpi;
+        let uv_r = clamp(screen_uv + refr_r.xy * disp_px * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let uv_g = clamp(screen_uv + refr_g.xy * disp_px * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let uv_b = clamp(screen_uv + refr_b.xy * disp_px * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+
+        let sharp_refr = vec3<f32>(
+            textureSampleLevel(scene_tex, linear_sampler, uv_r, 0.0).r,
+            textureSampleLevel(scene_tex, linear_sampler, uv_g, 0.0).g,
+            textureSampleLevel(scene_tex, linear_sampler, uv_b, 0.0).b
+        );
+        let blurred_refr = vec3<f32>(
+            textureSampleLevel(blur_tex, linear_sampler, uv_r, 0.0).r,
+            textureSampleLevel(blur_tex, linear_sampler, uv_g, 0.0).g,
+            textureSampleLevel(blur_tex, linear_sampler, uv_b, 0.0).b
+        );
+
+        let rim_clarity = clamp(lens_curve * 0.62 * ior_strength, 0.0, 0.68);
+        glass_rgb = mix(sharp_refr, blurred_refr, clamp(blur_mix * (1.0 - rim_clarity), 0.0, 1.0));
+
+        let bg_luma = dot(blurred_refr, vec3<f32>(0.2126, 0.7152, 0.0722));
+        glass_rgb = mix(vec3<f32>(bg_luma), glass_rgb, 1.18);
+        let candy_veil = mix(vec3<f32>(0.11, 0.125, 0.17), vec3<f32>(0.05, 0.06, 0.085), smoothstep(0.35, 0.85, bg_luma));
+        let candy_veil_amt = mix(0.28, 0.46, smoothstep(0.45, 0.92, bg_luma));
+        glass_rgb = mix(glass_rgb, candy_veil, candy_veil_amt);
+        glass_rgb = mix(glass_rgb, in.tint.rgb, clamp(in.tint.w + hover * 0.08 + press * 0.10, 0.0, 0.88));
+
+        let prog = in.icon_info.z;
+        if (prog >= 0.0 && in.icon_info.w > 0.5) {
+            let fill_x = -half_sz.x + in.rect.z * clamp(prog, 0.0, 1.0);
+            let fill_mask = 1.0 - smoothstep(fill_x - 1.2, fill_x + 1.2, local_p.x);
+            let candy_fill = mix(vec3<f32>(0.38, 0.74, 1.0), vec3<f32>(0.64, 0.88, 1.0), panel_uv.x);
+            glass_rgb = mix(glass_rgb, candy_fill, fill_mask * 0.78);
+            let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.32 * step(0.005, prog);
+            glass_rgb += vec3<f32>(0.75, 0.92, 1.0) * tip_glow;
+        }
+
+        let light_dir_c = normalize(vec2<f32>(-0.42, -0.90));
+        let dir_spec_c = pow(max(dot(grad2, light_dir_c), 0.0), 2.2);
+        let fresnel_rim_c = exp(-max(-d, 0.0) * 0.75);
+        let inner_caustic_c = exp(-abs(-d - 2.4) * 0.65) * 0.16;
+        let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
+        let mouse_prox = exp(-mouse_dist * 0.0055);
+        let mouse_sheen = mouse_prox * (0.14 + hover * 0.22);
+        let top_gloss = pow(clamp(1.0 - panel_uv.y * 1.45, 0.0, 1.0), 2.4) * (0.09 + hover * 0.06);
+
+        let candy_rim_energy =
+            fresnel_rim_c * (0.20 + dir_spec_c * 0.34 + hover * 0.16)
+            + inner_caustic_c * (0.50 + dir_spec_c)
+            + top_gloss
+            + mouse_sheen * fresnel_rim_c * 1.6;
+        glass_rgb += vec3<f32>(0.96, 0.985, 1.0) * candy_rim_energy;
+    }
+
+    // Vector SDF icon overlay if icon_id >= 1
+    let icon_id = i32(round(in.icon_info.x));
+    if (icon_id > 0) {
+        let icon_radius = min(half_sz.x, half_sz.y) * clamp(in.icon_info.y, 0.25, 0.75);
+        let ip = local_p / max(icon_radius, 1.0);
+        let idist = eval_vector_icon(ip, icon_id) * icon_radius;
+        let icon_alpha = 1.0 - smoothstep(-0.75, 0.75, idist);
+        let icon_col = mix(vec3<f32>(0.94, 0.97, 1.0), vec3<f32>(1.0), hover);
+        glass_rgb = mix(glass_rgb, icon_col, icon_alpha * 0.95);
+    }
+
+    return vec4<f32>(clamp(glass_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), aa_mask * panel_opacity);
+}

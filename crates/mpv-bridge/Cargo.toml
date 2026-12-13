@@ -1,0 +1,10 @@
+[package]
+name = "mpv-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading.workspace = true
+log.workspace = true
+windows.workspace = true
