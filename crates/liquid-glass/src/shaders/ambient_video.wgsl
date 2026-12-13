@@ -40,18 +40,8 @@ fn sd_round_rect(p: vec2<f32>, half_ext: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-// Exact IEC 61966-2-1 sRGB -> Linear transfer when sampling non-sRGB D3D11/Vulkan zero-copy HDR/SDR FBOs
-fn srgb_to_linear_vec3(c: vec3<f32>) -> vec3<f32> {
-    let clamped = max(c, vec3<f32>(0.0));
-    let lo = clamped / 12.92;
-    let hi = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    return select(lo, hi, clamped > vec3<f32>(0.04045));
-}
-
+// Pipeline uses non-sRGB textures so video samples stay in their native sRGB-encoded values.
 fn decode_video_sample(raw_rgb: vec3<f32>) -> vec3<f32> {
-    if (u_amb.mode > 1.5) {
-        return srgb_to_linear_vec3(raw_rgb);
-    }
     return raw_rgb;
 }
 

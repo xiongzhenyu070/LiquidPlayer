@@ -12,64 +12,67 @@ use winit::{event_loop::ActiveEventLoop, window::Window};
 
 pub struct OffscreenTargets {
     pub scene_tex: Texture,
+    /// Full mip-chain view (`0..mip_count`) for continuous trilinear `textureSampleLevel` in Pass 3
     pub scene_view: TextureView,
-    /// 4-level Dual-Kawase pyramid: [1/2, 1/4, 1/8, 1/16] + upsample scratch [1/8, 1/4, 1/2]
-    pub down_views: Vec<(Texture, TextureView, u32, u32)>,
-    pub up_views: Vec<(Texture, TextureView, u32, u32)>,
+    /// Single-level mip views `[mip0 (1x), mip1 (1/2), ..., mip4 (1/16)]` for Pass 1 & Pass 2 downsample
+    pub scene_mip_views: Vec<(TextureView, u32, u32)>,
 }
 
 impl OffscreenTargets {
     pub fn new(device: &Device, width: u32, height: u32, format: TextureFormat) -> Self {
         let w = width.max(2);
         let h = height.max(2);
-        let mk_tex = |label: &str, tw: u32, th: u32| -> (Texture, TextureView, u32, u32) {
-            let cw = tw.max(1);
-            let ch = th.max(1);
-            let tex = device.create_texture(&TextureDescriptor {
-                label: Some(label),
-                size: Extent3d {
-                    width: cw,
-                    height: ch,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
+        // Only build <=5 mip levels (1x, 1/2, 1/4, 1/8, 1/16) — matches max sampled LOD ~2.2..4.0
+        let max_dim = w.max(h);
+        let mip_count = (max_dim.ilog2() + 1).min(5);
+
+        let scene_tex = device.create_texture(&TextureDescriptor {
+            label: Some("liquid_scene_tex"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mip_count,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let scene_view = scene_tex.create_view(&TextureViewDescriptor {
+            label: Some("liquid_scene_full_mip_view"),
+            base_mip_level: 0,
+            mip_level_count: Some(mip_count),
+            ..Default::default()
+        });
+
+        let mut scene_mip_views = Vec::with_capacity(mip_count as usize);
+        for lvl in 0..mip_count {
+            let mw = (w >> lvl).max(1);
+            let mh = (h >> lvl).max(1);
+            let view = scene_tex.create_view(&TextureViewDescriptor {
+                label: Some("liquid_scene_mip_view"),
+                base_mip_level: lvl,
+                mip_level_count: Some(1),
+                ..Default::default()
             });
-            let view = tex.create_view(&TextureViewDescriptor::default());
-            (tex, view, cw, ch)
-        };
-
-        let (scene_tex, scene_view, _, _) = mk_tex("liquid_scene_tex", w, h);
-
-        let mut down_views = Vec::with_capacity(4);
-        for lvl in 1..=4 {
-            let dw = (w >> lvl).max(1);
-            let dh = (h >> lvl).max(1);
-            down_views.push(mk_tex("kawase_down", dw, dh));
-        }
-
-        // Upsample chain back from 1/16 -> 1/8 -> 1/4 -> 1/2 (final index 2 is creamy 1/2 blur_tex)
-        let mut up_views = Vec::with_capacity(3);
-        for &lvl in &[3u32, 2u32, 1u32] {
-            let uw = (w >> lvl).max(1);
-            let uh = (h >> lvl).max(1);
-            up_views.push(mk_tex("kawase_up", uw, uh));
+            scene_mip_views.push((view, mw, mh));
         }
 
         Self {
             scene_tex,
             scene_view,
-            down_views,
-            up_views,
+            scene_mip_views,
         }
     }
 
+    pub fn scene_base_view(&self) -> &TextureView {
+        &self.scene_mip_views[0].0
+    }
+
     pub fn final_blur_view(&self) -> &TextureView {
-        &self.up_views[2].1
+        &self.scene_mip_views[self.scene_mip_views.len() - 1].0
     }
 }
 
@@ -166,21 +169,18 @@ impl GpuContext {
         })?;
 
         let caps = surface.get_capabilities(&adapter);
+        // Non-sRGB surface format so glass optics operate directly on sRGB-encoded values
+        // matching bilalgursen/liquid-glass (WebGL2 premultiplied sRGB pipeline).
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(|f| {
-                matches!(
-                    f,
-                    TextureFormat::Bgra8UnormSrgb | TextureFormat::Rgba8UnormSrgb
-                )
-            })
+            .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
             .unwrap_or_else(|| {
                 caps.formats
                     .first()
                     .copied()
-                    .unwrap_or(TextureFormat::Bgra8UnormSrgb)
+                    .unwrap_or(TextureFormat::Bgra8Unorm)
             });
 
         // Pick AutoVsync / Fifo so 120Hz panels run locked at smooth 120fps without tearing

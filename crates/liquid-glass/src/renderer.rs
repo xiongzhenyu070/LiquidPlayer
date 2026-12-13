@@ -267,13 +267,11 @@ pub struct LiquidRenderer {
     fallback_cover_bg: BindGroup,
     cover_textures: HashMap<u64, (Texture, BindGroup)>,
 
-    // Pass 2 & Passthrough: Dual-Kawase blur pyramid
+    // Pass 2 & Passthrough: Mipmap downsample chain (<=5 mip levels)
     blur_bgl: BindGroupLayout,
     downsample_pipeline: RenderPipeline,
-    upsample_pipeline: RenderPipeline,
     passthrough_pipeline: RenderPipeline,
     down_steps: Vec<BlurStepBind>,
-    up_steps: Vec<BlurStepBind>,
     passthrough_bg: BindGroup,
     passthrough_dummy_buf: Buffer,
 
@@ -454,15 +452,6 @@ impl LiquidRenderer {
             target_format,
             None,
         );
-        let upsample_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &blur_pl,
-            &blur_shader,
-            "vs_fullscreen",
-            "fs_upsample",
-            target_format,
-            None,
-        );
         let passthrough_pipeline = Self::make_fullscreen_pipeline(
             device,
             &blur_pl,
@@ -483,7 +472,7 @@ impl LiquidRenderer {
             usage: BufferUsages::UNIFORM,
         });
 
-        let (down_steps, up_steps, passthrough_bg) = Self::build_blur_chain(
+        let (down_steps, passthrough_bg) = Self::build_blur_chain(
             device,
             &blur_bgl,
             &linear_sampler,
@@ -569,7 +558,7 @@ impl LiquidRenderer {
                 entry_point: Some("fs_glass"),
                 targets: &[Some(ColorTargetState {
                     format: target_format,
-                    blend: Some(BlendState::ALPHA_BLENDING),
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: PipelineCompilationOptions::default(),
@@ -639,10 +628,8 @@ impl LiquidRenderer {
             cover_textures: HashMap::new(),
             blur_bgl,
             downsample_pipeline,
-            upsample_pipeline,
             passthrough_pipeline,
             down_steps,
-            up_steps,
             passthrough_bg,
             passthrough_dummy_buf,
             glass_bgl,
@@ -666,7 +653,7 @@ impl LiquidRenderer {
     }
 
     pub fn notify_resized(&mut self, ctx: &GpuContext) {
-        let (down_steps, up_steps, passthrough_bg) = Self::build_blur_chain(
+        let (down_steps, passthrough_bg) = Self::build_blur_chain(
             &ctx.device,
             &self.blur_bgl,
             &self.linear_sampler,
@@ -674,7 +661,6 @@ impl LiquidRenderer {
             ctx,
         );
         self.down_steps = down_steps;
-        self.up_steps = up_steps;
         self.passthrough_bg = passthrough_bg;
         self.glass_bg = Self::build_glass_bg(
             &ctx.device,
@@ -750,7 +736,7 @@ impl LiquidRenderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8UnormSrgb,
+                format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
             });
@@ -1060,12 +1046,12 @@ impl LiquidRenderer {
             rpass.set_bind_group(0, active_amb_bg, &[]);
             rpass.draw(0..3, 0..1);
         } else {
-            // PASS 1 (into offscreen `scene_view`): Ambient/Video + 3D CoverFlow Cards
+            // PASS 1 (into offscreen `scene_tex` mip 0): Ambient/Video + 3D CoverFlow Cards
             {
                 let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("pass1_scene"),
                     color_attachments: &[Some(RenderPassColorAttachment {
-                        view: &ctx.targets.scene_view,
+                        view: ctx.targets.scene_base_view(),
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
@@ -1102,12 +1088,12 @@ impl LiquidRenderer {
                 }
             }
 
-            // PASS 2: Dual-Kawase 4-down + 3-up Gaussian Blur Pyramid (only when Glass panels are visible)
+            // PASS 2: Generate <=5-level mip chain on `scene_tex` (only when Glass panels are visible)
             if need_blur {
                 for (idx, step) in self.down_steps.iter().enumerate() {
-                    let target_view = &ctx.targets.down_views[idx].1;
+                    let target_view = &ctx.targets.scene_mip_views[idx + 1].0;
                     let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
-                        label: Some("pass2_kawase_down"),
+                        label: Some("pass2_mip_downsample"),
                         color_attachments: &[Some(RenderPassColorAttachment {
                             view: target_view,
                             depth_slice: None,
@@ -1123,29 +1109,6 @@ impl LiquidRenderer {
                         multiview_mask: None,
                     });
                     rpass.set_pipeline(&self.downsample_pipeline);
-                    rpass.set_bind_group(0, &step.bind_group, &[]);
-                    rpass.draw(0..3, 0..1);
-                }
-
-                for (idx, step) in self.up_steps.iter().enumerate() {
-                    let target_view = &ctx.targets.up_views[idx].1;
-                    let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
-                        label: Some("pass2_kawase_up"),
-                        color_attachments: &[Some(RenderPassColorAttachment {
-                            view: target_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: Operations {
-                                load: LoadOp::Clear(Color::BLACK),
-                                store: StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    rpass.set_pipeline(&self.upsample_pipeline);
                     rpass.set_bind_group(0, &step.bind_group, &[]);
                     rpass.draw(0..3, 0..1);
                 }
@@ -1337,7 +1300,7 @@ impl LiquidRenderer {
         sampler: &Sampler,
         passthrough_buf: &Buffer,
         ctx: &GpuContext,
-    ) -> (Vec<BlurStepBind>, Vec<BlurStepBind>, BindGroup) {
+    ) -> (Vec<BlurStepBind>, BindGroup) {
         let mk_step = |src_view: &TextureView, src_w: u32, src_h: u32, offset: f32| -> BlurStepBind {
             let u = BlurUniforms {
                 texel_size: [1.0 / (src_w.max(1) as f32), 1.0 / (src_h.max(1) as f32)],
@@ -1345,12 +1308,12 @@ impl LiquidRenderer {
                 _pad: 0.0,
             };
             let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("kawase_step_ubuf"),
+                label: Some("mip_step_ubuf"),
                 contents: bytemuck::bytes_of(&u),
                 usage: BufferUsages::UNIFORM,
             });
             let bg = device.create_bind_group(&BindGroupDescriptor {
-                label: Some("kawase_step_bg"),
+                label: Some("mip_step_bg"),
                 layout: blur_bgl,
                 entries: &[
                     BindGroupEntry {
@@ -1373,33 +1336,11 @@ impl LiquidRenderer {
             }
         };
 
-        let mut down_steps = Vec::with_capacity(4);
-        down_steps.push(mk_step(
-            &ctx.targets.scene_view,
-            ctx.config.width,
-            ctx.config.height,
-            0.75,
-        ));
-        for i in 0..3 {
-            let (_, ref v, w, h) = ctx.targets.down_views[i];
-            down_steps.push(mk_step(v, w, h, 0.85));
-        }
-
-        let mut up_steps = Vec::with_capacity(3);
-        // 1/16 -> 1/8
-        {
-            let (_, ref v, w, h) = ctx.targets.down_views[3];
-            up_steps.push(mk_step(v, w, h, 1.0));
-        }
-        // 1/8 -> 1/4
-        {
-            let (_, ref v, w, h) = ctx.targets.up_views[0];
-            up_steps.push(mk_step(v, w, h, 1.0));
-        }
-        // 1/4 -> 1/2
-        {
-            let (_, ref v, w, h) = ctx.targets.up_views[1];
-            up_steps.push(mk_step(v, w, h, 0.85));
+        let mip_views = &ctx.targets.scene_mip_views;
+        let mut down_steps = Vec::with_capacity(mip_views.len().saturating_sub(1));
+        for i in 0..mip_views.len().saturating_sub(1) {
+            let (ref src_view, w, h) = mip_views[i];
+            down_steps.push(mk_step(src_view, w, h, 0.5));
         }
 
         let passthrough_bg = device.create_bind_group(&BindGroupDescriptor {
@@ -1408,7 +1349,7 @@ impl LiquidRenderer {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(&ctx.targets.scene_view),
+                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -1421,7 +1362,7 @@ impl LiquidRenderer {
             ],
         });
 
-        (down_steps, up_steps, passthrough_bg)
+        (down_steps, passthrough_bg)
     }
 
     fn build_glass_bg(
@@ -1504,7 +1445,7 @@ impl LiquidRenderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8UnormSrgb,
+            format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         });

@@ -87,10 +87,19 @@ fn sd_round_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - rr;
 }
 
-// Convex bevel height profile ported from bilalgursen/liquid-glass
+// Convex bevel height profile ported verbatim from bilalgursen/liquid-glass
 fn glass_height(d: f32, bevel: f32) -> f32 {
     let t = pow(clamp(-d / max(bevel, 1.0), 0.0, 1.0), 1.0 / 1.4);
     return sqrt(max(1.0 - (1.0 - t) * (1.0 - t), 0.0));
+}
+
+// sRGB dimming curve ported verbatim from bilalgursen/liquid-glass
+fn dim_f(k: f32) -> f32 {
+    return pow(clamp(k, 0.0, 1.0), 1.0 / 2.2);
+}
+
+fn dim_v3(k: vec3<f32>) -> vec3<f32> {
+    return pow(clamp(k, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
 }
 
 fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
@@ -245,20 +254,14 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         if (total_a < 0.003) {
             discard;
         }
-        let glow_col = in.tint.rgb * (glow_a / max(total_a, 1e-4));
-        return vec4<f32>(glow_col, total_a);
+        let sh_a = select(total_a, (1.0 - dim_f(1.0 - clamp((near_s + far_s) * panel_opacity, 0.0, 0.95))) + glow_a * panel_opacity, u_glob.theme_mode < 0.5);
+        let out_a = clamp(sh_a, 0.0, 0.72);
+        let glow_rgb = in.tint.rgb * (glow_a * panel_opacity);
+        return vec4<f32>(glow_rgb, out_a);
     }
 
     let aa_mask = 1.0 - smoothstep(-0.75, 0.75, d);
     let screen_uv = clamp(in.frag_px / max(u_glob.screen_size, vec2<f32>(1.0)), vec2<f32>(0.001), vec2<f32>(0.999));
-
-    // Analytic SDF gradient for curved optical glass bezel normal
-    let eps = 1.25;
-    let gx = sd_round_box(local_p + vec2<f32>(eps, 0.0), half_sz, radius)
-           - sd_round_box(local_p - vec2<f32>(eps, 0.0), half_sz, radius);
-    let gy = sd_round_box(local_p + vec2<f32>(0.0, eps), half_sz, radius)
-           - sd_round_box(local_p - vec2<f32>(0.0, eps), half_sz, radius);
-    let grad2 = normalize(vec2<f32>(gx, gy) + vec2<f32>(1e-6));
 
     let dpi = max(u_glob.dpi_scale, 1.0);
     let is_candy = step(0.5, u_glob.theme_mode);
@@ -268,66 +271,66 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 
     if (is_candy < 0.5) {
         // =========================================================================
-        // LiquidNative: 1:1 port of bilalgursen/liquid-glass clean optical glass
+        // LiquidNative: verbatim bilalgursen/liquid-glass optical math (sRGB space)
         // =========================================================================
-        let bevel = clamp(min(half_sz.x, half_sz.y) * 0.42, 10.0 * dpi, 34.0 * dpi);
+        let bevel = clamp(min(half_sz.x, half_sz.y) * 0.55, 14.0 * dpi, 38.0 * dpi);
+        let e = 1.25 * dpi;
+        let d_x = sd_round_box(local_p + vec2<f32>(e, 0.0), half_sz, radius);
+        let d_y = sd_round_box(local_p + vec2<f32>(0.0, e), half_sz, radius);
         let h = glass_height(d, bevel);
+        let grad_h = vec2<f32>(glass_height(d_x, bevel) - h, glass_height(d_y, bevel) - h) / e;
+        let normal = normalize(vec3<f32>(-grad_h * 42.0 * dpi, 1.0));
         let depth = clamp(1.0 - h, 0.0, 1.0);
+        let dir = normalize(vec2<f32>(d_x - d, d_y - d) + vec2<f32>(1e-6));
         let edge = 1.0 - smoothstep(0.0, bevel * 0.35, -d);
-        let dir = grad2;
 
-        // Subtle core lens magnification + curved rim refraction with delicate RGB split
-        let mag_scale = 1.0 / (0.045 * ior_strength * h + 1.0);
-        let base_uv = clamp((center + local_p * mag_scale) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
-        let bend_px = -dir * (18.0 * ior_strength * dpi) * pow(edge, 1.6);
-        let split = 0.045;
+        // bilal refraction: resting bend ~3.4 CSS px, magnification only on press,
+        // dispersion split = disp * 0.35, mip LOD = mix(0.35, 2.2, pow(edge, 1.3)).
+        let u_mag = press * 0.08;
+        let magnified = local_p / (u_mag * h + 1.0);
+        let refract_px = (3.4 + press * 5.0) * dpi * ior_strength;
+        let bend_px = -dir * refract_px * pow(edge, 1.6);
+        let disp = 0.28 + press * 0.22;
+        let split = disp * 0.35;
+        let lod = clamp(mix(0.35, 2.2, pow(edge, 1.3)), 0.0, 4.0);
 
-        let uv_r = clamp(base_uv + bend_px * (1.0 + split) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
-        let uv_g = clamp(base_uv + bend_px * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
-        let uv_b = clamp(base_uv + bend_px * (1.0 - split) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let base_px = center + magnified;
+        let uv_r = clamp((base_px + bend_px * (1.0 + split)) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let uv_g = clamp((base_px + bend_px) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
+        let uv_b = clamp((base_px + bend_px * (1.0 - split)) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
 
-        let sharp_refr = vec3<f32>(
-            textureSampleLevel(scene_tex, linear_sampler, uv_r, 0.0).r,
-            textureSampleLevel(scene_tex, linear_sampler, uv_g, 0.0).g,
-            textureSampleLevel(scene_tex, linear_sampler, uv_b, 0.0).b
+        glass_rgb = vec3<f32>(
+            textureSampleLevel(scene_tex, linear_sampler, uv_r, lod).r,
+            textureSampleLevel(scene_tex, linear_sampler, uv_g, lod).g,
+            textureSampleLevel(scene_tex, linear_sampler, uv_b, lod).b
         );
-        let blurred_refr = vec3<f32>(
-            textureSampleLevel(blur_tex, linear_sampler, uv_r, 0.0).r,
-            textureSampleLevel(blur_tex, linear_sampler, uv_g, 0.0).g,
-            textureSampleLevel(blur_tex, linear_sampler, uv_b, 0.0).b
-        );
 
-        // Crystal-clear center (~22% soft frost) transitioning to razor-sharp refracted edge
-        let blur_w = clamp(blur_mix * 0.22 * (1.0 - pow(edge, 1.3)), 0.0, 0.24);
-        glass_rgb = mix(sharp_refr, blurred_refr, blur_w);
+        // Vibrancy: bilal saturation 1.5
+        let luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        glass_rgb = max(mix(vec3<f32>(luma), glass_rgb, 1.5), vec3<f32>(0.0));
 
-        // Natural vibrancy (1.12x) without plastic over-saturation
-        let bg_luma = dot(blurred_refr, vec3<f32>(0.2126, 0.7152, 0.0722));
-        glass_rgb = max(mix(vec3<f32>(bg_luma), glass_rgb, 1.12), vec3<f32>(0.0));
-
-        // Top cool shadow + 3-layer inner glass-wall depth (eliminates flat grey mask look)
+        // Top reflection: topRefl = 0.30, topBase = 0.02, dim() in sRGB
         let ny = local_p.y / max(half_sz.y, 1.0);
         let nx = local_p.x / max(half_sz.x, 1.0);
-        let top_v = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * 0.14 + 0.015;
-        glass_rgb *= (vec3<f32>(1.0) - vec3<f32>(1.0, 1.0, 0.72) * top_v * 0.45);
+        let top_v = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * 0.30 * 0.6 + 0.02;
+        glass_rgb *= dim_v3(vec3<f32>(1.0) - vec3<f32>(1.0, 1.0, 0.72) * top_v);
 
+        // Optional whisper-light tint for active/selected pills (zero haze when tint.w is low)
+        glass_rgb = mix(glass_rgb, in.tint.rgb, clamp(in.tint.w * 0.30, 0.0, 0.30));
+
+        // Inner shading: inner = 0.10, three depth bands with sRGB dim()
         let up = clamp(-dir.y, 0.0, 1.0);
         let right = clamp(dir.x, 0.0, 1.0);
         let left = clamp(-dir.x, 0.0, 1.0);
         let down = clamp(dir.y, 0.0, 1.0);
-        let inner = 0.065;
+        let inner = 0.10;
         let inner_band = smoothstep(bevel * -0.19, bevel * -0.024, d);
-        glass_rgb *= (1.0 - clamp(inner_band * (up + left * 0.6 + right * 0.3 + down * 0.15) * inner * 2.2, 0.0, 0.55));
+        glass_rgb *= dim_f(1.0 - inner_band * (up + left * 0.6 + right * 0.3 + down * 0.15) * inner * 2.2);
         let deep_band = smoothstep(bevel * -0.73, bevel * -0.13, d);
-        glass_rgb *= (1.0 - clamp(deep_band * left * inner * 2.0, 0.0, 0.45));
+        glass_rgb *= dim_f(1.0 - deep_band * left * inner * 2.0);
         let hx = (d + bevel * 0.45) / max(bevel * 0.26, 1.0);
         let ring = exp(-hx * hx);
-        glass_rgb *= (1.0 - clamp(ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * inner * 1.5, 0.0, 0.45));
-
-        // Gentle adaptive darkening only over very bright backgrounds + whisper-light crystal tint
-        let bright_tame = smoothstep(0.58, 0.95, bg_luma) * 0.18;
-        glass_rgb = mix(glass_rgb, vec3<f32>(0.06, 0.07, 0.09), bright_tame);
-        glass_rgb = mix(glass_rgb, in.tint.rgb, clamp(in.tint.w * 0.38, 0.0, 0.35));
+        glass_rgb *= dim_f(1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * inner * 1.5);
 
         // Clean icy liquid slider fill
         let prog = in.icon_info.z;
@@ -340,39 +343,43 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             glass_rgb += vec3<f32>(0.96, 0.99, 1.0) * tip_glow;
         }
 
-        // Studio rimLine + cursor-aimed reflection + iOS 26 1.35px crisp diagonal bezel shine
+        // Rim light + true height-normal Fresnel (verbatim bilal constants, no extra white shine stroke)
+        let fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 6.0);
         let rim_w = 1.1 * dpi;
         let rim_line = 1.0 - smoothstep(0.0, rim_w * 1.6, abs(d + rim_w * 1.8));
-        let studio = right * right * 0.72 + down * down * 0.22 + left * left * 0.50;
-        let to_mouse = normalize(in.frag_px - u_glob.mouse_pos + vec2<f32>(1e-4));
+        let fall = exp(-pow(local_p.y / (30.0 * dpi), 2.0));
+        let studio = right * right * fall * 0.9 + down * down * 0.2 + left * left * 0.55;
+        let to_mouse = normalize(u_glob.mouse_pos - in.frag_px + vec2<f32>(1e-4));
         let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
-        let mouse_prox = exp(-mouse_dist * 0.0055);
-        let aimed_cos = clamp(dot(dir, -to_mouse), 0.0, 1.0);
-        let rim_dir = mix(studio, aimed_cos * aimed_cos * 0.95 + 0.15, mouse_prox * 0.55);
-        let norm_z = sqrt(max(1.0 - clamp(dot(dir * edge * 0.72, dir * edge * 0.72), 0.0, 0.95), 0.05));
-        let fresnel_n = pow(clamp(1.0 - norm_z, 0.0, 1.0), 5.0);
-        glass_rgb += vec3<f32>(0.98, 0.99, 1.0) * (rim_line * rim_dir * 0.38 + fresnel_n * 0.18);
-
-        let to_light = abs(dir.x + dir.y);
-        let along = max(-d, 0.0) / (1.35 * dpi * sqrt(max(1.0, to_light)));
-        if (along < 1.0) {
-            let shine_a = 0.42 * pow(min(1.0, to_light), 1.5) * (1.0 - pow(along, 1.5));
-            glass_rgb = mix(glass_rgb, vec3<f32>(1.0), clamp(shine_a * (0.75 + hover * 0.35), 0.0, 0.75));
-        }
-
-        // Subtle warm caustic near bottom rim
-        glass_rgb += vec3<f32>(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * 0.07;
+        let light_mix = exp(-mouse_dist * 0.0045);
+        let light_cos = dot(dir, to_mouse);
+        let facing = clamp(light_cos, 0.0, 1.0);
+        let away = clamp(-light_cos, 0.0, 1.0);
+        let aimed = facing * facing * 0.9 + away * away * 0.55;
+        let lean = light_mix * 0.4;
+        let rim_dir = mix(studio, aimed, lean);
+        let front = mix(right, facing, lean);
+        glass_rgb += vec3<f32>(1.0) * (rim_line * rim_dir * 0.55 + fresnel * front * 0.02);
 
         // Press/hover internal gamma illumination (GLOW)
-        let glow_here = hover * 0.18 + press * 0.55 + glow_boost * 0.25;
+        let glow_here = hover * 0.14 + press * 0.50 + glow_boost * 0.22;
         if (glow_here > 0.005) {
-            let gl = max(dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.02);
+            let gl = max(dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
             glass_rgb *= pow(gl, 1.0 / (1.0 + glow_here)) / gl;
         }
+
+        // Warm bottom caustic: caustic = 0.08
+        glass_rgb += vec3<f32>(1.0, 0.92, 0.86) * smoothstep(0.72, 0.98, depth) * down * 0.08;
     } else {
         // =========================================================================
         // Candy theme: preserved original vibrant blue-violet aurora glass
         // =========================================================================
+        let eps = 1.25;
+        let gx = sd_round_box(local_p + vec2<f32>(eps, 0.0), half_sz, radius)
+               - sd_round_box(local_p - vec2<f32>(eps, 0.0), half_sz, radius);
+        let gy = sd_round_box(local_p + vec2<f32>(0.0, eps), half_sz, radius)
+               - sd_round_box(local_p - vec2<f32>(0.0, eps), half_sz, radius);
+        let grad2 = normalize(vec2<f32>(gx, gy) + vec2<f32>(1e-6));
         let bezel_px = clamp(min(half_sz.x, half_sz.y) * 0.52, 9.0, 26.0);
         let edge_t = 1.0 - smoothstep(0.0, bezel_px, -d);
         let lens_curve = pow(edge_t, 1.85);
@@ -447,5 +454,6 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         glass_rgb = mix(glass_rgb, icon_col, icon_alpha * 0.95);
     }
 
-    return vec4<f32>(clamp(glass_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), aa_mask * panel_opacity);
+    let out_a = aa_mask * panel_opacity;
+    return vec4<f32>(clamp(glass_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * out_a, out_a);
 }
