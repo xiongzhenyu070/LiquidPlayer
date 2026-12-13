@@ -105,7 +105,22 @@ impl PlaybackState {
         }
         if !self.video_codec.is_empty() {
             let c = self.video_codec.to_uppercase();
-            parts.push(if c == "HEVC" { "H.265".to_string() } else { c });
+            let short_codec = if c.contains("HEVC") || c.contains("H.265") || c.contains("H265") {
+                "H.265".to_string()
+            } else if c.contains("H.264") || c.contains("AVC") || c.contains("H264") {
+                "H.264".to_string()
+            } else if c.contains("AV1") {
+                "AV1".to_string()
+            } else if c.contains("VP9") {
+                "VP9".to_string()
+            } else if c.contains("VP8") {
+                "VP8".to_string()
+            } else {
+                c.split_whitespace().next().unwrap_or("").chars().take(8).collect()
+            };
+            if !short_codec.is_empty() {
+                parts.push(short_codec);
+            }
         }
         let pf = self.pixel_format.to_ascii_lowercase();
         if pf.contains("12") || pf.contains("p012") {
@@ -115,14 +130,19 @@ impl PlaybackState {
         }
         let gm = self.gamma.to_ascii_lowercase();
         if gm.contains("dolby") || gm.contains("dovi") {
-            parts.push("杜比视界".to_string());
+            parts.push("杜比(SDR)".to_string());
         } else if gm.contains("pq") || gm.contains("st2084") {
-            parts.push("HDR10+".to_string());
+            parts.push("HDR10(SDR)".to_string());
         } else if gm.contains("hlg") {
-            parts.push("HLG".to_string());
+            parts.push("HLG(SDR)".to_string());
         }
         if !self.hwdec_current.is_empty() && self.hwdec_current != "no" {
-            parts.push(format!("硬解:{}", self.hwdec_current));
+            let hw = if self.hwdec_current.eq_ignore_ascii_case("d3d11va") {
+                "D3D11硬解".to_string()
+            } else {
+                format!("{}硬解", self.hwdec_current)
+            };
+            parts.push(hw);
         } else if self.has_video {
             parts.push("软解".to_string());
         }

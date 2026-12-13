@@ -8,7 +8,7 @@ struct GlassGlobals {
     time: f32,
     dpi_scale: f32,
     theme_mode: f32, // 0.0 = LiquidNative, 1.0 = Candy
-    _pad0: f32,
+    light_mode: f32, // 0.0 = Dark, 1.0 = Light
 };
 
 struct GlassPanel {
@@ -213,6 +213,21 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
         let c2 = sd_segment(p, vec2<f32>(0.18, 0.12), vec2<f32>(0.30, 0.12)) - 0.045;
         let c3 = sd_segment(p, vec2<f32>(-0.30, -0.08), vec2<f32>(-0.06, -0.08)) - 0.045;
         d = min(frame, min(c1, min(c2, c3)));
+    } else if (icon_id == 16) {
+        // Sun icon: center core + 8 crisp rays
+        let core = length(p) - 0.24;
+        var rays = 1e5;
+        for (var i = 0u; i < 8u; i = i + 1u) {
+            let a = f32(i) * 0.78539816; // pi/4
+            let dir_r = vec2<f32>(cos(a), sin(a));
+            rays = min(rays, sd_segment(p, dir_r * 0.36, dir_r * 0.50) - 0.048);
+        }
+        d = min(core, rays);
+    } else if (icon_id == 17) {
+        // Crescent Moon icon (difference of two circles)
+        let outer = length(p) - 0.44;
+        let cut = length(p - vec2<f32>(0.20, -0.16)) - 0.36;
+        d = max(outer, -cut);
     }
     return d;
 }
@@ -450,7 +465,9 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let ip = local_p / max(icon_radius, 1.0);
         let idist = eval_vector_icon(ip, icon_id) * icon_radius;
         let icon_alpha = 1.0 - smoothstep(-0.75, 0.75, idist);
-        let icon_col = mix(vec3<f32>(0.94, 0.97, 1.0), vec3<f32>(1.0), hover);
+        let dark_ink = vec3<f32>(0.11, 0.15, 0.22);
+        let light_ink = mix(vec3<f32>(0.94, 0.97, 1.0), vec3<f32>(1.0), hover);
+        let icon_col = select(light_ink, dark_ink, u_glob.light_mode > 0.5);
         glass_rgb = mix(glass_rgb, icon_col, icon_alpha * 0.95);
     }
 

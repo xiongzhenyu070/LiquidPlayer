@@ -38,8 +38,29 @@ pub struct AmbientUniforms {
     pub video_rect: [f32; 4],
     pub primary_color: [f32; 4],
     pub secondary_color: [f32; 4],
+    pub extra: [f32; 4],
 }
-const _: () = assert!(size_of::<AmbientUniforms>() == 64);
+const _: () = assert!(size_of::<AmbientUniforms>() == 80);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct SweepUniforms {
+    screen_size: [f32; 2],
+    origin: [f32; 2],
+    progress: f32,
+    lean: f32,
+    fade: f32,
+    time: f32,
+    use_stops: f32,
+    dusk: f32,
+    tight: f32,
+    soft: f32,
+    pal_a: [f32; 4],
+    pal_b: [f32; 4],
+    pal_c: [f32; 4],
+    pal_d: [f32; 4],
+}
+const _: () = assert!(size_of::<SweepUniforms>() == 112);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -64,9 +85,36 @@ struct GlassGlobals {
     time: f32,
     dpi_scale: f32,
     theme_mode: f32,
-    _pad: f32,
+    light_mode: f32,
 }
 const _: () = assert!(size_of::<GlassGlobals>() == 32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColorScheme {
+    #[default]
+    Dark = 0,
+    Light = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepKind {
+    ColorScheme,
+    GlassTheme,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SweepFrame {
+    pub origin: [f32; 2],
+    pub progress: f32,
+    pub lean: f32,
+    pub fade: f32,
+    pub dusk: f32,
+    pub use_stops: bool,
+    pub pal_a: [f32; 3],
+    pub pal_b: [f32; 3],
+    pub pal_c: [f32; 3],
+    pub pal_d: [f32; 3],
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GlassTheme {
@@ -116,6 +164,8 @@ pub enum IconId {
     Back = 13,
     AudioTrack = 14,
     Subtitle = 15,
+    Sun = 16,
+    Moon = 17,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -213,6 +263,9 @@ pub struct FrameScene<'a> {
     pub dpi_scale: f32,
     pub mouse_pos: [f32; 2],
     pub theme: GlassTheme,
+    pub color_scheme: ColorScheme,
+    pub capture_sweep_old: bool,
+    pub sweep: Option<SweepFrame>,
     pub content_clip_y: u32,
     pub is_video_mode: bool,
     pub zero_copy_video: bool,
@@ -281,6 +334,12 @@ pub struct LiquidRenderer {
     glass_globals_buf: Buffer,
     glass_instance_buf: Buffer,
     glass_bg: BindGroup,
+
+    // Pass 5 (on-demand only): Glass-Sweep full-screen theme transition
+    sweep_bgl: BindGroupLayout,
+    sweep_pipeline: RenderPipeline,
+    sweep_uniform_buf: Buffer,
+    sweep_bg: BindGroup,
 
     // Pass 4: Glyphon GPU Typography (split by UiLayer so Overlay glass strictly occludes Content text)
     font_system: FontSystem,
@@ -578,6 +637,48 @@ impl LiquidRenderer {
             ctx,
         );
 
+        // --- Pass 5 (on-demand): Glass-Sweep transition pipeline ---
+        let sweep_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("sweep_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("shaders/sweep.wgsl").into()),
+        });
+        let sweep_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("sweep_bgl"),
+            entries: &[
+                Self::tex_bgl_entry(0),
+                Self::tex_bgl_entry(1),
+                Self::sampler_bgl_entry(2),
+                Self::uniform_bgl_entry(3, false, size_of::<SweepUniforms>() as u64),
+            ],
+        });
+        let sweep_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("sweep_pl"),
+            bind_group_layouts: &[Some(&sweep_bgl)],
+            immediate_size: 0,
+        });
+        let sweep_pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &sweep_pl,
+            &sweep_shader,
+            "vs_sweep",
+            "fs_sweep",
+            target_format,
+            None,
+        );
+        let sweep_uniform_buf = device.create_buffer(&BufferDescriptor {
+            label: Some("sweep_uniform_buf"),
+            size: size_of::<SweepUniforms>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sweep_bg = Self::build_sweep_bg(
+            device,
+            &sweep_bgl,
+            &linear_sampler,
+            &sweep_uniform_buf,
+            ctx,
+        );
+
         // --- Pass 4: Glyphon GPU Typography ---
         let font_system = FontSystem::new();
         let preferred_candidates = [
@@ -637,6 +738,10 @@ impl LiquidRenderer {
             glass_globals_buf,
             glass_instance_buf,
             glass_bg,
+            sweep_bgl,
+            sweep_pipeline,
+            sweep_uniform_buf,
+            sweep_bg,
             font_system,
             swash_cache,
             glyphon_viewport,
@@ -667,6 +772,13 @@ impl LiquidRenderer {
             &self.glass_bgl,
             &self.linear_sampler,
             &self.glass_globals_buf,
+            ctx,
+        );
+        self.sweep_bg = Self::build_sweep_bg(
+            &ctx.device,
+            &self.sweep_bgl,
+            &self.linear_sampler,
+            &self.sweep_uniform_buf,
             ctx,
         );
     }
@@ -846,6 +958,10 @@ impl LiquidRenderer {
         } else {
             1.0
         };
+        let light_mode = match scene.color_scheme {
+            ColorScheme::Dark => 0.0,
+            ColorScheme::Light => 1.0,
+        };
         let amb_u = AmbientUniforms {
             screen_size,
             time: scene.time,
@@ -863,6 +979,7 @@ impl LiquidRenderer {
                 scene.secondary_color[2],
                 scene.video_corner_radius,
             ],
+            extra: [light_mode, 0.0, 0.0, 0.0],
         };
         ctx.queue
             .write_buffer(&self.ambient_uniform_buf, 0, bytemuck::bytes_of(&amb_u));
@@ -915,7 +1032,7 @@ impl LiquidRenderer {
             time: scene.time,
             dpi_scale: scene.dpi_scale,
             theme_mode,
-            _pad: 0.0,
+            light_mode,
         };
         ctx.queue
             .write_buffer(&self.glass_globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -1020,8 +1137,10 @@ impl LiquidRenderer {
             &self.ambient_bg
         };
 
+        let use_sweep_target = scene.capture_sweep_old || scene.sweep.is_some();
         let need_blur = total_panel_count > 0;
-        let pure_video_fast_path = !need_blur && card_count == 0 && scene.labels.is_empty();
+        let pure_video_fast_path =
+            !need_blur && card_count == 0 && scene.labels.is_empty() && !use_sweep_target;
         let clip_y = scene.content_clip_y.min(sw_h.saturating_sub(1));
 
         if pure_video_fast_path {
@@ -1114,12 +1233,19 @@ impl LiquidRenderer {
                 }
             }
 
-            // PASS 3 & 4 (into Swapchain): Scene Passthrough + Layered Liquid Glass & Typography
+            // PASS 3 & 4 (into Swapchain, or offscreen sweep_old / sweep_new during theme sweep)
+            let target_view: &TextureView = if scene.capture_sweep_old {
+                &ctx.targets.sweep_old_view
+            } else if scene.sweep.is_some() {
+                &ctx.targets.sweep_new_view
+            } else {
+                &swapchain_view
+            };
             {
                 let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some("pass3_final_composite"),
                     color_attachments: &[Some(RenderPassColorAttachment {
-                        view: &swapchain_view,
+                        view: target_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
@@ -1178,6 +1304,59 @@ impl LiquidRenderer {
                         &mut rpass,
                     );
                 }
+            }
+
+            if use_sweep_target {
+                let sw = scene.sweep.unwrap_or(SweepFrame {
+                    origin: [screen_size[0] * 0.5, 40.0],
+                    progress: 0.0,
+                    lean: 0.0,
+                    fade: 1.0,
+                    dusk: 0.0,
+                    use_stops: false,
+                    pal_a: [0.0; 3],
+                    pal_b: [0.0; 3],
+                    pal_c: [0.0; 3],
+                    pal_d: [0.0; 3],
+                });
+                let su = SweepUniforms {
+                    screen_size,
+                    origin: sw.origin,
+                    progress: sw.progress,
+                    lean: sw.lean,
+                    fade: sw.fade,
+                    time: scene.time,
+                    use_stops: if sw.use_stops { 1.0 } else { 0.0 },
+                    dusk: sw.dusk,
+                    tight: 28.0,
+                    soft: 1.2,
+                    pal_a: [sw.pal_a[0], sw.pal_a[1], sw.pal_a[2], 1.0],
+                    pal_b: [sw.pal_b[0], sw.pal_b[1], sw.pal_b[2], 1.0],
+                    pal_c: [sw.pal_c[0], sw.pal_c[1], sw.pal_c[2], 1.0],
+                    pal_d: [sw.pal_d[0], sw.pal_d[1], sw.pal_d[2], 1.0],
+                };
+                ctx.queue
+                    .write_buffer(&self.sweep_uniform_buf, 0, bytemuck::bytes_of(&su));
+
+                let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some("pass5_glass_sweep"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: &swapchain_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Clear(Color::BLACK),
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                rpass.set_pipeline(&self.sweep_pipeline);
+                rpass.set_bind_group(0, &self.sweep_bg, &[]);
+                rpass.draw(0..3, 0..1);
             }
         }
 
@@ -1391,6 +1570,37 @@ impl LiquidRenderer {
                 BindGroupEntry {
                     binding: 3,
                     resource: globals_buf.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn build_sweep_bg(
+        device: &Device,
+        sweep_bgl: &BindGroupLayout,
+        sampler: &Sampler,
+        sweep_buf: &Buffer,
+        ctx: &GpuContext,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("sweep_bg"),
+            layout: sweep_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&ctx.targets.sweep_old_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&ctx.targets.sweep_new_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Sampler(sampler),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: sweep_buf.as_entire_binding(),
                 },
             ],
         })

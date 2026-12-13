@@ -16,6 +16,11 @@ pub struct OffscreenTargets {
     pub scene_view: TextureView,
     /// Single-level mip views `[mip0 (1x), mip1 (1/2), ..., mip4 (1/16)]` for Pass 1 & Pass 2 downsample
     pub scene_mip_views: Vec<(TextureView, u32, u32)>,
+    /// Dual textures for `glass-sweep` theme transition (used only during active transition)
+    pub sweep_old_tex: Texture,
+    pub sweep_old_view: TextureView,
+    pub sweep_new_tex: Texture,
+    pub sweep_new_view: TextureView,
 }
 
 impl OffscreenTargets {
@@ -60,10 +65,35 @@ impl OffscreenTargets {
             scene_mip_views.push((view, mw, mh));
         }
 
+        let mk_full = |label: &str| -> (Texture, TextureView) {
+            let tex = device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&TextureViewDescriptor::default());
+            (tex, view)
+        };
+        let (sweep_old_tex, sweep_old_view) = mk_full("sweep_old_tex");
+        let (sweep_new_tex, sweep_new_view) = mk_full("sweep_new_tex");
+
         Self {
             scene_tex,
             scene_view,
             scene_mip_views,
+            sweep_old_tex,
+            sweep_old_view,
+            sweep_new_tex,
+            sweep_new_view,
         }
     }
 

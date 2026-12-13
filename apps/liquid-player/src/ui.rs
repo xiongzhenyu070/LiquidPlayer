@@ -6,8 +6,8 @@
 
 use crate::library::MediaItem;
 use liquid_glass::{
-    compute_aspect_fit, CoverCard, GlassPanel, GlassTheme, IconId, Rect, Spring, SpringColor,
-    SpringConfig, TextLabel, UiLayer,
+    compute_aspect_fit, ColorScheme, CoverCard, GlassPanel, GlassTheme, IconId, Rect, Spring,
+    SpringColor, SpringConfig, TextLabel, UiLayer,
 };
 use mpv_bridge::PlaybackState;
 use std::collections::HashMap;
@@ -29,6 +29,7 @@ pub enum HomeStyle {
 pub enum WidgetId {
     TopModeEfficiency,
     TopModeVinyl,
+    TopSchemeToggle,
     TopThemeToggle,
     TopBackHome,
     TopOpenFile,
@@ -68,6 +69,8 @@ pub struct UiAnimator {
     pub page: AppPage,
     pub home_style: HomeStyle,
     pub theme: GlassTheme,
+    pub color_scheme: ColorScheme,
+    pub scheme_morph: Spring,     // 0.0 = Dark, 1.0 = Light
     pub mode_switch: Spring,      // 0.0 = Efficiency, 1.0 = VinylFlow
     pub chrome_reveal: Spring,    // 1.0 = visible, 0.0 = auto-hidden during fullscreen/playback
     pub drawer_open: bool,
@@ -98,6 +101,8 @@ impl UiAnimator {
             page: AppPage::Home,
             home_style: HomeStyle::Efficiency,
             theme: GlassTheme::LiquidNative,
+            color_scheme: ColorScheme::Dark,
+            scheme_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             mode_switch: Spring::new(0.0, SpringConfig::BOUNCY),
             chrome_reveal: Spring::new(1.0, SpringConfig::FLUID),
             drawer_open: false,
@@ -147,6 +152,19 @@ impl UiAnimator {
         self.theme
     }
 
+    pub fn toggle_color_scheme(&mut self) -> ColorScheme {
+        self.color_scheme = match self.color_scheme {
+            ColorScheme::Dark => ColorScheme::Light,
+            ColorScheme::Light => ColorScheme::Dark,
+        };
+        self.scheme_morph.set_target(match self.color_scheme {
+            ColorScheme::Dark => 0.0,
+            ColorScheme::Light => 1.0,
+        });
+        self.scheme_morph.impulse(2.4);
+        self.color_scheme
+    }
+
     pub fn select_carousel(&mut self, idx: usize, count: usize) {
         if count == 0 {
             self.selected_idx = 0;
@@ -186,6 +204,10 @@ impl UiAnimator {
 
         if !self.mode_switch.is_settled(1e-3) {
             self.mode_switch.step(dt);
+            animating = true;
+        }
+        if !self.scheme_morph.is_settled(1e-3) {
+            self.scheme_morph.step(dt);
             animating = true;
         }
         if !self.chrome_reveal.is_settled(1e-3) {
@@ -297,12 +319,18 @@ struct ThemePalette {
     switch_track: [f32; 4],
     hud_toast: [f32; 4],
     hud_glow: f32,
+    text_primary: [u8; 3],
+    text_secondary: [u8; 3],
+    text_on_accent: [u8; 3],
+    badge_tint: [f32; 4],
+    badge_text: [u8; 3],
     is_native: bool,
+    is_light: bool,
 }
 
-fn theme_palette(theme: GlassTheme) -> ThemePalette {
-    match theme {
-        GlassTheme::LiquidNative => ThemePalette {
+fn theme_palette(theme: GlassTheme, scheme: ColorScheme) -> ThemePalette {
+    match (theme, scheme) {
+        (GlassTheme::LiquidNative, ColorScheme::Dark) => ThemePalette {
             top_bar: [1.0, 1.0, 1.0, 0.04],
             surface: [1.0, 1.0, 1.0, 0.04],
             accent_pill: [1.0, 1.0, 1.0, 0.22],
@@ -312,9 +340,33 @@ fn theme_palette(theme: GlassTheme) -> ThemePalette {
             switch_track: [0.04, 0.05, 0.07, 0.22],
             hud_toast: [1.0, 1.0, 1.0, 0.06],
             hud_glow: 0.14,
+            text_primary: [246, 250, 255],
+            text_secondary: [184, 202, 226],
+            text_on_accent: [255, 255, 255],
+            badge_tint: [0.92, 0.96, 1.0, 0.14],
+            badge_text: [236, 242, 252],
             is_native: true,
+            is_light: false,
         },
-        GlassTheme::Candy => ThemePalette {
+        (GlassTheme::LiquidNative, ColorScheme::Light) => ThemePalette {
+            top_bar: [1.0, 1.0, 1.0, 0.34],
+            surface: [1.0, 1.0, 1.0, 0.38],
+            accent_pill: [0.16, 0.50, 0.96, 0.26],
+            accent_glow: 0.10,
+            button: [1.0, 1.0, 1.0, 0.42],
+            slider_track: [0.12, 0.18, 0.28, 0.18],
+            switch_track: [0.82, 0.86, 0.92, 0.46],
+            hud_toast: [1.0, 1.0, 1.0, 0.52],
+            hud_glow: 0.12,
+            text_primary: [24, 30, 42],
+            text_secondary: [86, 98, 118],
+            text_on_accent: [20, 44, 92],
+            badge_tint: [0.94, 0.97, 1.0, 0.48],
+            badge_text: [32, 46, 70],
+            is_native: true,
+            is_light: true,
+        },
+        (GlassTheme::Candy, ColorScheme::Dark) => ThemePalette {
             top_bar: [0.14, 0.17, 0.24, 0.22],
             surface: [0.12, 0.15, 0.22, 0.20],
             accent_pill: [0.34, 0.68, 1.0, 0.34],
@@ -324,7 +376,31 @@ fn theme_palette(theme: GlassTheme) -> ThemePalette {
             switch_track: [0.06, 0.08, 0.13, 0.36],
             hud_toast: [0.22, 0.52, 0.92, 0.30],
             hud_glow: 0.45,
+            text_primary: [246, 250, 255],
+            text_secondary: [188, 206, 232],
+            text_on_accent: [255, 255, 255],
+            badge_tint: [0.24, 0.62, 0.98, 0.24],
+            badge_text: [185, 228, 255],
             is_native: false,
+            is_light: false,
+        },
+        (GlassTheme::Candy, ColorScheme::Light) => ThemePalette {
+            top_bar: [0.90, 0.94, 1.0, 0.44],
+            surface: [0.92, 0.95, 1.0, 0.46],
+            accent_pill: [0.32, 0.62, 1.0, 0.34],
+            accent_glow: 0.35,
+            button: [0.94, 0.96, 1.0, 0.48],
+            slider_track: [0.36, 0.46, 0.66, 0.22],
+            switch_track: [0.78, 0.85, 0.96, 0.46],
+            hud_toast: [0.82, 0.90, 1.0, 0.56],
+            hud_glow: 0.32,
+            text_primary: [24, 34, 54],
+            text_secondary: [78, 96, 128],
+            text_on_accent: [255, 255, 255],
+            badge_tint: [0.76, 0.88, 1.0, 0.48],
+            badge_text: [28, 66, 122],
+            is_native: false,
+            is_light: true,
         },
     }
 }
@@ -474,7 +550,9 @@ pub fn build_ui_frame(
     );
 
     if chrome_alpha > 0.01 {
-        let pal = theme_palette(anim.theme);
+        let pal = theme_palette(anim.theme, anim.color_scheme);
+        let tp = pal.text_primary;
+        let ts = pal.text_secondary;
         let mut bar_panel = GlassPanel::capsule(top_bar_rect, 25.0 * s);
         bar_panel.layer = UiLayer::Overlay;
         bar_panel.opacity = chrome_alpha;
@@ -494,7 +572,7 @@ pub fn build_ui_frame(
                 max_h: 28.0 * s,
                 font_size: 16.5 * s,
                 line_height: 22.0 * s,
-                color: [246, 250, 255, (255.0 * chrome_alpha) as u8],
+                color: [tp[0], tp[1], tp[2], (255.0 * chrome_alpha) as u8],
                 bold: true,
                 centered: false,
                 clip_bounds: None,
@@ -511,11 +589,7 @@ pub fn build_ui_frame(
             badge.layer = UiLayer::Overlay;
             badge.opacity = chrome_alpha * 0.9;
             badge.shadow = 0.2;
-            badge.tint_rgba = if pal.is_native {
-                [0.92, 0.96, 1.0, 0.14]
-            } else {
-                [0.24, 0.62, 0.98, 0.24]
-            };
+            badge.tint_rgba = pal.badge_tint;
             panels.push(badge);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
@@ -526,11 +600,7 @@ pub fn build_ui_frame(
                 max_h: badge_rect.h,
                 font_size: 11.0 * s,
                 line_height: 15.0 * s,
-                color: if pal.is_native {
-                    [236, 242, 252, (245.0 * chrome_alpha) as u8]
-                } else {
-                    [185, 228, 255, (245.0 * chrome_alpha) as u8]
-                },
+                color: [pal.badge_text[0], pal.badge_text[1], pal.badge_text[2], (245.0 * chrome_alpha) as u8],
                 bold: true,
                 centered: true,
                 clip_bounds: None,
@@ -576,7 +646,7 @@ pub fn build_ui_frame(
                 max_h: 22.0 * s,
                 font_size: 13.5 * s,
                 line_height: 19.0 * s,
-                color: [244, 248, 255, (255.0 * chrome_alpha) as u8],
+                color: [tp[0], tp[1], tp[2], (255.0 * chrome_alpha) as u8],
                 bold: true,
                 centered: false,
                 clip_bounds: None,
@@ -598,7 +668,7 @@ pub fn build_ui_frame(
             } else {
                 ((badge_str.chars().count() as f32) * 7.2 + 24.0).clamp(110.0, 290.0) * s
             };
-            let right_controls_reserve = 260.0 * s + badge_w;
+            let right_controls_reserve = 298.0 * s + badge_w;
             let max_title_w = (top_bar_rect.w - right_controls_reserve - 120.0 * s).max(80.0 * s);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
@@ -609,7 +679,7 @@ pub fn build_ui_frame(
                 max_h: 24.0 * s,
                 font_size: 14.5 * s,
                 line_height: 20.0 * s,
-                color: [238, 244, 255, (245.0 * chrome_alpha) as u8],
+                color: [tp[0], tp[1], tp[2], (245.0 * chrome_alpha) as u8],
                 bold: true,
                 centered: false,
                 clip_bounds: Some([
@@ -621,22 +691,24 @@ pub fn build_ui_frame(
             });
 
             if !badge_str.is_empty() && top_bar_rect.w > 680.0 * s {
-                let badge_x = top_bar_rect.x + top_bar_rect.w - 258.0 * s - badge_w;
+                let badge_x = top_bar_rect.x + top_bar_rect.w - 296.0 * s - badge_w;
                 let badge_rect = Rect::new(badge_x, top_bar_rect.y + 12.0 * s, badge_w, 26.0 * s);
                 let mut b_panel = GlassPanel::capsule(badge_rect, 13.0 * s);
                 b_panel.layer = UiLayer::Overlay;
                 b_panel.opacity = chrome_alpha * 0.95;
                 b_panel.shadow = 0.2;
                 b_panel.tint_rgba = if pal.is_native {
-                    if playback.zero_copy_active {
+                    if pal.is_light {
+                        [0.92, 0.96, 1.0, 0.45]
+                    } else if playback.zero_copy_active {
                         [0.86, 0.96, 0.92, 0.14]
                     } else {
                         [0.90, 0.94, 1.0, 0.12]
                     }
                 } else if playback.zero_copy_active {
-                    [0.16, 0.72, 0.56, 0.26]
+                    [0.16, 0.72, 0.56, if pal.is_light { 0.36 } else { 0.26 }]
                 } else {
-                    [0.28, 0.54, 0.92, 0.22]
+                    [0.28, 0.54, 0.92, if pal.is_light { 0.34 } else { 0.22 }]
                 };
                 panels.push(b_panel);
                 labels.push(TextLabel {
@@ -648,11 +720,7 @@ pub fn build_ui_frame(
                     max_h: badge_rect.h,
                     font_size: 11.0 * s,
                     line_height: 15.0 * s,
-                    color: if pal.is_native {
-                        [238, 246, 255, (245.0 * chrome_alpha) as u8]
-                    } else {
-                        [215, 248, 238, (245.0 * chrome_alpha) as u8]
-                    },
+                    color: [pal.badge_text[0], pal.badge_text[1], pal.badge_text[2], (245.0 * chrome_alpha) as u8],
                     bold: true,
                     centered: true,
                     clip_bounds: None,
@@ -702,9 +770,9 @@ pub fn build_ui_frame(
                 font_size: 12.5 * s,
                 line_height: 18.0 * s,
                 color: if anim.home_style == HomeStyle::Efficiency {
-                    [255, 255, 255, 255]
+                    [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], 255]
                 } else {
-                    [198, 208, 224, 215]
+                    [ts[0], ts[1], ts[2], 225]
                 },
                 bold: anim.home_style == HomeStyle::Efficiency,
                 centered: true,
@@ -720,9 +788,9 @@ pub fn build_ui_frame(
                 font_size: 12.5 * s,
                 line_height: 18.0 * s,
                 color: if anim.home_style == HomeStyle::VinylFlow {
-                    [255, 255, 255, 255]
+                    [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], 255]
                 } else {
-                    [198, 208, 224, 215]
+                    [ts[0], ts[1], ts[2], 225]
                 },
                 bold: anim.home_style == HomeStyle::VinylFlow,
                 centered: true,
@@ -783,14 +851,14 @@ pub fn build_ui_frame(
         let theme_r = Rect::new(cursor_right, btn_y, theme_w, btn_sz);
         let hv = anim.hover_val(WidgetId::TopThemeToggle);
         let pv = anim.press_val(WidgetId::TopThemeToggle);
-        let mut tp = GlassPanel::capsule(theme_r, btn_sz * 0.5);
-        tp.layer = UiLayer::Overlay;
-        tp.opacity = chrome_alpha;
-        tp.hover = hv;
-        tp.press = pv;
-        tp.shadow = 0.25;
-        tp.tint_rgba = pal.button;
-        panels.push(tp);
+        let mut tp_panel = GlassPanel::capsule(theme_r, btn_sz * 0.5);
+        tp_panel.layer = UiLayer::Overlay;
+        tp_panel.opacity = chrome_alpha;
+        tp_panel.hover = hv;
+        tp_panel.press = pv;
+        tp_panel.shadow = 0.25;
+        tp_panel.tint_rgba = pal.button;
+        panels.push(tp_panel);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
             text: match anim.theme {
@@ -803,7 +871,7 @@ pub fn build_ui_frame(
             max_h: theme_r.h,
             font_size: 11.0 * s,
             line_height: 15.0 * s,
-            color: [242, 248, 255, (245.0 * chrome_alpha) as u8],
+            color: [tp[0], tp[1], tp[2], (245.0 * chrome_alpha) as u8],
             bold: true,
             centered: true,
             clip_bounds: None,
@@ -812,6 +880,32 @@ pub fn build_ui_frame(
             id: WidgetId::TopThemeToggle,
             rect: theme_r,
         });
+
+        // Day/Night scheme toggle button (Sun / Moon with spring morph)
+        cursor_right -= btn_sz + 5.0 * s;
+        let scheme_r = Rect::new(cursor_right, btn_y, btn_sz, btn_sz);
+        let shv = anim.hover_val(WidgetId::TopSchemeToggle);
+        let spv = anim.press_val(WidgetId::TopSchemeToggle);
+        let morph = anim.scheme_morph.value.clamp(0.0, 1.0);
+        let morph_bump = 1.0 - (morph * 2.0 - 1.0).abs();
+        let mut sp_panel = GlassPanel::capsule(scheme_r, btn_sz * 0.5);
+        sp_panel.layer = UiLayer::Overlay;
+        sp_panel.opacity = chrome_alpha;
+        sp_panel.hover = shv;
+        sp_panel.press = spv;
+        sp_panel.shadow = 0.25;
+        sp_panel.tint_rgba = pal.button;
+        sp_panel.icon = if morph > 0.5 {
+            IconId::Sun
+        } else {
+            IconId::Moon
+        };
+        sp_panel.icon_scale = 0.44 + morph_bump * 0.14;
+        panels.push(sp_panel);
+        hits.push(HitRegion {
+            id: WidgetId::TopSchemeToggle,
+            rect: scheme_r,
+        });
     }
 
     // =========================================================================
@@ -819,18 +913,18 @@ pub fn build_ui_frame(
     // =========================================================================
     let toast_t = anim.toast_reveal.value.clamp(0.0, 1.15);
     if toast_t > 0.01 && !anim.toast_text.is_empty() {
-        let pal = theme_palette(anim.theme);
+        let pal = theme_palette(anim.theme, anim.color_scheme);
         let tw = 240.0 * s;
         let th = 38.0 * s;
         let ty = 74.0 * s - (1.0 - toast_t) * 22.0 * s;
         let trect = Rect::new((win_w - tw) * 0.5, ty, tw, th);
-        let mut tp = GlassPanel::capsule(trect, 19.0 * s);
-        tp.layer = UiLayer::Overlay;
-        tp.opacity = toast_t.clamp(0.0, 1.0);
-        tp.ior_strength = 1.2;
-        tp.glow = pal.hud_glow;
-        tp.tint_rgba = pal.hud_toast;
-        panels.push(tp);
+        let mut toast_panel = GlassPanel::capsule(trect, 19.0 * s);
+        toast_panel.layer = UiLayer::Overlay;
+        toast_panel.opacity = toast_t.clamp(0.0, 1.0);
+        toast_panel.ior_strength = 1.2;
+        toast_panel.glow = pal.hud_glow;
+        toast_panel.tint_rgba = pal.hud_toast;
+        panels.push(toast_panel);
 
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
@@ -841,7 +935,7 @@ pub fn build_ui_frame(
             max_h: trect.h,
             font_size: 13.0 * s,
             line_height: 18.0 * s,
-            color: [248, 252, 255, (255.0 * toast_t.clamp(0.0, 1.0)) as u8],
+            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * toast_t.clamp(0.0, 1.0)) as u8],
             bold: true,
             centered: true,
             clip_bounds: None,
@@ -885,7 +979,7 @@ fn build_efficiency_home(
     let hero_h = 82.0 * s;
     let hero_rect = Rect::new(pad_x, hero_y, content_w, hero_h);
 
-    let pal = theme_palette(anim.theme);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
     let mut hero = GlassPanel::capsule(hero_rect, 22.0 * s);
     hero.opacity = alpha;
     hero.tint_rgba = pal.surface;
@@ -900,7 +994,7 @@ fn build_efficiency_home(
         max_h: 28.0 * s,
         font_size: 18.0 * s,
         line_height: 24.0 * s,
-        color: [248, 251, 255, (255.0 * alpha) as u8],
+        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
         bold: true,
         centered: false,
         clip_bounds: None,
@@ -914,7 +1008,7 @@ fn build_efficiency_home(
         max_h: 22.0 * s,
         font_size: 12.5 * s,
         line_height: 18.0 * s,
-        color: [188, 204, 228, (225.0 * alpha) as u8],
+        color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * alpha) as u8],
         bold: false,
         centered: false,
         clip_bounds: None,
@@ -962,7 +1056,11 @@ fn build_efficiency_home(
             max_h: rect.h,
             font_size: 13.5 * s,
             line_height: 19.0 * s,
-            color: [250, 253, 255, (255.0 * alpha) as u8],
+            color: if primary {
+                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
+            } else {
+                [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8]
+            },
             bold: true,
             centered: true,
             clip_bounds: None,
@@ -1013,7 +1111,14 @@ fn build_efficiency_home(
                 item.primary_rgb[0] * 0.06 + 0.92,
                 item.primary_rgb[1] * 0.06 + 0.93,
                 item.primary_rgb[2] * 0.06 + 0.95,
-                0.05,
+                if pal.is_light { 0.34 } else { 0.05 },
+            ]
+        } else if pal.is_light {
+            [
+                item.primary_rgb[0] * 0.25 + 0.72,
+                item.primary_rgb[1] * 0.25 + 0.72,
+                item.primary_rgb[2] * 0.25 + 0.76,
+                0.38,
             ]
         } else {
             [
@@ -1054,7 +1159,7 @@ fn build_efficiency_home(
             max_h: 22.0 * s,
             font_size: 13.5 * s,
             line_height: 19.0 * s,
-            color: [246, 250, 255, (255.0 * alpha) as u8],
+            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
             bold: true,
             centered: false,
             clip_bounds: Some([
@@ -1086,7 +1191,7 @@ fn build_efficiency_home(
             max_h: 18.0 * s,
             font_size: 11.5 * s,
             line_height: 16.0 * s,
-            color: [176, 198, 226, (220.0 * alpha) as u8],
+            color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (220.0 * alpha) as u8],
             bold: false,
             centered: false,
             clip_bounds: None,
@@ -1182,13 +1287,13 @@ fn build_vinyl_coverflow(
     let dock_h = 84.0 * s;
     let dock_rect = Rect::new((win_w - dock_w) * 0.5, win_h - dock_h - 26.0 * s, dock_w, dock_h);
 
-    let pal = theme_palette(anim.theme);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
     let mut dock = GlassPanel::capsule(dock_rect, 28.0 * s);
     dock.layer = UiLayer::Overlay;
     dock.opacity = alpha;
     dock.ior_strength = 1.15;
     dock.blur_mix = if pal.is_native { 0.80 } else { 0.84 };
-    dock.tint_rgba = if pal.is_native {
+    dock.tint_rgba = if pal.is_native || pal.is_light {
         pal.surface
     } else {
         [
@@ -1210,7 +1315,7 @@ fn build_vinyl_coverflow(
         max_h: 26.0 * s,
         font_size: 17.0 * s,
         line_height: 23.0 * s,
-        color: [250, 252, 255, (255.0 * alpha) as u8],
+        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
         bold: true,
         centered: false,
         clip_bounds: Some([
@@ -1236,7 +1341,7 @@ fn build_vinyl_coverflow(
         max_h: 20.0 * s,
         font_size: 12.0 * s,
         line_height: 17.0 * s,
-        color: [188, 208, 235, (225.0 * alpha) as u8],
+        color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * alpha) as u8],
         bold: false,
         centered: false,
         clip_bounds: None,
@@ -1281,7 +1386,11 @@ fn build_vinyl_coverflow(
         max_h: play_rect.h,
         font_size: 14.0 * s,
         line_height: 20.0 * s,
-        color: [255, 255, 255, (255.0 * alpha) as u8],
+        color: if pal.is_native {
+            [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
+        } else {
+            [255, 255, 255, (255.0 * alpha) as u8]
+        },
         bold: true,
         centered: true,
         clip_bounds: None,
@@ -1310,7 +1419,7 @@ fn build_playback_controls(
     let y_slide = (1.0 - chrome_t) * (110.0 * s);
     let bar_rect = Rect::new((win_w - bar_w) * 0.5, win_h - bar_h - 20.0 * s + y_slide, bar_w, bar_h);
 
-    let pal = theme_palette(anim.theme);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
     let mut dock = GlassPanel::capsule(bar_rect, 28.0 * s);
     dock.layer = UiLayer::Overlay;
     dock.opacity = alpha;
@@ -1344,7 +1453,7 @@ fn build_playback_controls(
         max_h: 20.0 * s,
         font_size: 12.0 * s,
         line_height: 16.0 * s,
-        color: [232, 240, 255, (240.0 * alpha) as u8],
+        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (240.0 * alpha) as u8],
         bold: true,
         centered: false,
         clip_bounds: None,
@@ -1358,7 +1467,7 @@ fn build_playback_controls(
         max_h: 20.0 * s,
         font_size: 12.0 * s,
         line_height: 16.0 * s,
-        color: [190, 206, 228, (225.0 * alpha) as u8],
+        color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * alpha) as u8],
         bold: false,
         centered: true,
         clip_bounds: None,
@@ -1436,7 +1545,7 @@ fn build_playback_controls(
             max_h: r.h,
             font_size: 11.5 * s,
             line_height: 16.0 * s,
-            color: [238, 244, 255, (240.0 * alpha) as u8],
+            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (240.0 * alpha) as u8],
             bold: true,
             centered: true,
             clip_bounds: None,
@@ -1544,7 +1653,7 @@ fn build_playback_controls(
             max_h: pr.h,
             font_size: 12.5 * s,
             line_height: 18.0 * s,
-            color: [242, 248, 255, (250.0 * alpha) as u8],
+            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (250.0 * alpha) as u8],
             bold: true,
             centered: true,
             clip_bounds: None,
@@ -1573,7 +1682,7 @@ fn build_playlist_drawer(
     let drect = Rect::new(dx, dy, dw, dh);
     let alpha = drawer_t.clamp(0.0, 1.0);
 
-    let pal = theme_palette(anim.theme);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
     let mut dp = GlassPanel::capsule(drect, 24.0 * s);
     dp.layer = UiLayer::Overlay;
     dp.opacity = alpha;
@@ -1591,7 +1700,7 @@ fn build_playlist_drawer(
         max_h: 24.0 * s,
         font_size: 14.5 * s,
         line_height: 20.0 * s,
-        color: [246, 250, 255, (255.0 * alpha) as u8],
+        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
         bold: true,
         centered: false,
         clip_bounds: None,
@@ -1630,7 +1739,7 @@ fn build_playlist_drawer(
             max_h: 22.0 * s,
             font_size: 12.5 * s,
             line_height: 18.0 * s,
-            color: [244, 248, 255, (250.0 * alpha) as u8],
+            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (250.0 * alpha) as u8],
             bold: is_playing,
             centered: false,
             clip_bounds: Some([

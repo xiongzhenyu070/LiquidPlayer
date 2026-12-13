@@ -7,7 +7,8 @@ use crate::ui::{
 };
 use crate::UserEvent;
 use liquid_glass::{
-    hit_test_resize_border, FrameScene, GlassTheme, GpuContext, LiquidRenderer, Rect,
+    hit_test_resize_border, ColorScheme, FrameScene, GlassTheme, GpuContext, LiquidRenderer, Rect,
+    SweepFrame, SweepKind,
 };
 use mpv_bridge::d3d11_interop::SharedPixelFormat;
 use mpv_bridge::{align_up, MpvEngine};
@@ -24,11 +25,98 @@ use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window};
 
 const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+struct ThemeSweepAnim {
+    start: Instant,
+    origin: [f32; 2],
+    kind: SweepKind,
+    target_scheme: Option<ColorScheme>,
+    target_theme: Option<GlassTheme>,
+    captured_old: bool,
+    swapped: bool,
+}
+
+impl ThemeSweepAnim {
+    // Verbatim timing from bilalgursen/liquid-glass/src/site/theme.ts (TURN) & glass-sweep.ts:
+    // lean (gather) = 620ms, snap release = 440ms, band sweep = 2700ms along 1 - (1 - k)^2.4
+    const GATHER_SEC: f32 = 0.620;
+    const SNAP_SEC: f32 = 0.440;
+    const BAND_SEC: f32 = 2.700;
+
+    fn sample(&self, now: Instant) -> Option<SweepFrame> {
+        let t = now.duration_since(self.start).as_secs_f32();
+        let total = Self::GATHER_SEC + Self::BAND_SEC;
+        if t >= total {
+            return None;
+        }
+
+        let (progress, lean, fade, dusk) = if t < Self::GATHER_SEC {
+            let u = (t / Self::GATHER_SEC).clamp(0.0, 1.0);
+            let lean_eased = u * u * (3.0 - 2.0 * u);
+            (0.0, lean_eased, 1.0, 0.09 * lean_eased)
+        } else {
+            let band_t = t - Self::GATHER_SEC;
+            let k = (band_t / Self::BAND_SEC).clamp(0.0, 1.0);
+            let progress = 1.0 - (1.0 - k).powf(2.4);
+            let fade = (1.0 - k).powf(1.2);
+            let snap_u = (band_t / Self::SNAP_SEC).clamp(0.0, 1.0);
+            let lean_rel = (1.0 - snap_u) * (1.0 - snap_u);
+            (progress, lean_rel, fade, 0.09 * lean_rel)
+        };
+
+        // Palette rule:
+        // - ColorScheme (Day/Night): template original glimm/bilal cosine palette (use_stops = false)
+        // - GlassTheme (Native <-> Candy): Candy blue-pink 4-stop gradient (use_stops = true)
+        let (use_stops, pal_a, pal_b, pal_c, pal_d) = match self.kind {
+            SweepKind::ColorScheme => {
+                if self.target_scheme == Some(ColorScheme::Light) {
+                    (
+                        false,
+                        [0.2145, 0.5587, 0.8347],
+                        [0.2580, 0.2285, 0.1730],
+                        [0.5, 0.5, 0.5],
+                        [0.3511, 0.9302, 0.6401],
+                    )
+                } else {
+                    (
+                        false,
+                        [0.6845, 0.4668, 0.5485],
+                        [0.3523, 0.3275, 0.4449],
+                        [0.5, 0.5, 0.5],
+                        [0.8777, 0.2144, 0.5250],
+                    )
+                }
+            }
+            SweepKind::GlassTheme => (
+                true,
+                [0.22, 0.48, 0.98],
+                [0.46, 0.72, 1.00],
+                [0.84, 0.52, 0.96],
+                [1.00, 0.64, 0.84],
+            ),
+        };
+
+        Some(SweepFrame {
+            origin: self.origin,
+            progress,
+            lean,
+            fade,
+            dusk,
+            use_stops,
+            pal_a,
+            pal_b,
+            pal_c,
+            pal_d,
+        })
+    }
+}
+
 pub struct LiquidPlayerApp {
     startup_file: Option<PathBuf>,
     smoke_exit_after_ms: Option<u64>,
+    demo_sweep: Option<String>,
     smoke_exited: bool,
     boot_instant: Instant,
+    sweep_anim: Option<ThemeSweepAnim>,
     last_tick: Instant,
     last_input_instant: Instant,
     last_click_instant: Option<Instant>,
@@ -61,6 +149,7 @@ impl LiquidPlayerApp {
     pub fn new(
         startup_file: Option<PathBuf>,
         smoke_exit_after_ms: Option<u64>,
+        demo_sweep: Option<String>,
         event_proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
         let now = Instant::now();
@@ -78,8 +167,10 @@ impl LiquidPlayerApp {
         Self {
             startup_file,
             smoke_exit_after_ms,
+            demo_sweep,
             smoke_exited: false,
             boot_instant: now,
+            sweep_anim: None,
             last_tick: now,
             last_input_instant: now,
             last_click_instant: None,
@@ -277,6 +368,51 @@ impl LiquidPlayerApp {
         self.last_input_instant = Instant::now();
     }
 
+    fn widget_origin(&self, id: WidgetId) -> [f32; 2] {
+        if let Some(ref ui) = self.last_ui {
+            if let Some(hit) = ui.hits.iter().find(|h| h.id == id) {
+                return [hit.rect.x + hit.rect.w * 0.5, hit.rect.y + hit.rect.h * 0.5];
+            }
+        }
+        if let Some(ref w) = self.window {
+            let sz = w.inner_size();
+            return [(sz.width as f32) * 0.78, 38.0];
+        }
+        [920.0, 38.0]
+    }
+
+    fn start_theme_sweep(&mut self, kind: SweepKind, wid: WidgetId) {
+        let origin = self.widget_origin(wid);
+        let (target_scheme, target_theme) = match kind {
+            SweepKind::ColorScheme => {
+                let next = match self.anim.color_scheme {
+                    ColorScheme::Dark => ColorScheme::Light,
+                    ColorScheme::Light => ColorScheme::Dark,
+                };
+                (Some(next), None)
+            }
+            SweepKind::GlassTheme => {
+                let next = match self.anim.theme {
+                    GlassTheme::LiquidNative => GlassTheme::Candy,
+                    GlassTheme::Candy => GlassTheme::LiquidNative,
+                };
+                (None, Some(next))
+            }
+        };
+        self.sweep_anim = Some(ThemeSweepAnim {
+            start: Instant::now(),
+            origin,
+            kind,
+            target_scheme,
+            target_theme,
+            captured_old: false,
+            swapped: false,
+        });
+        if let Some(ref w) = self.window {
+            w.request_redraw();
+        }
+    }
+
     fn handle_widget_click(&mut self, id: WidgetId, event_loop: &ActiveEventLoop) {
         self.anim.pulse_press(id);
         match id {
@@ -286,12 +422,11 @@ impl LiquidPlayerApp {
             WidgetId::TopModeVinyl => {
                 self.anim.set_home_style(HomeStyle::VinylFlow);
             }
+            WidgetId::TopSchemeToggle => {
+                self.start_theme_sweep(SweepKind::ColorScheme, WidgetId::TopSchemeToggle);
+            }
             WidgetId::TopThemeToggle => {
-                let next = self.anim.toggle_theme();
-                self.anim.show_toast(match next {
-                    GlassTheme::LiquidNative => "已切换：原生液态玻璃",
-                    GlassTheme::Candy => "已切换：糖果液态主题",
-                });
+                self.start_theme_sweep(SweepKind::GlassTheme, WidgetId::TopThemeToggle);
             }
             WidgetId::TopBackHome => {
                 self.save_current_progress();
@@ -1029,6 +1164,25 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                             self.sync_zero_copy_ring(cur_sz.width, cur_sz.height);
                         }
                     }
+                    if self.rendered_frames == 6 {
+                        if let Some(mode) = self.demo_sweep.take() {
+                            match mode.as_str() {
+                                "scheme" => {
+                                    self.start_theme_sweep(
+                                        SweepKind::ColorScheme,
+                                        WidgetId::TopSchemeToggle,
+                                    );
+                                }
+                                "theme" => {
+                                    self.start_theme_sweep(
+                                        SweepKind::GlassTheme,
+                                        WidgetId::TopThemeToggle,
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
 
                 let (Some(ref win), Some(ref mut gpu), Some(ref mut renderer)) =
@@ -1104,7 +1258,44 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     }
                 }
 
-                // 5. Advance RK4 physical springs
+                // 5. Advance RK4 physical springs & glass-sweep transition state
+                let mut capture_sweep_old = false;
+                let mut active_sweep = None;
+                let mut sweep_finished = false;
+                if let Some(ref mut sw) = self.sweep_anim {
+                    if !sw.captured_old {
+                        sw.captured_old = true;
+                        capture_sweep_old = true;
+                    } else if let Some(frame_sw) = sw.sample(now) {
+                        if !sw.swapped
+                            && now.duration_since(sw.start).as_secs_f32()
+                                >= ThemeSweepAnim::GATHER_SEC
+                        {
+                            sw.swapped = true;
+                            if sw.target_scheme.is_some() {
+                                let next = self.anim.toggle_color_scheme();
+                                self.anim.show_toast(match next {
+                                    ColorScheme::Dark => "已切换：黑夜模式",
+                                    ColorScheme::Light => "已切换：白天模式",
+                                });
+                            }
+                            if sw.target_theme.is_some() {
+                                let next = self.anim.toggle_theme();
+                                self.anim.show_toast(match next {
+                                    GlassTheme::LiquidNative => "已切换：原生液态玻璃",
+                                    GlassTheme::Candy => "已切换：糖果液态主题",
+                                });
+                            }
+                        }
+                        active_sweep = Some(frame_sw);
+                    } else {
+                        sweep_finished = true;
+                    }
+                }
+                if sweep_finished {
+                    self.sweep_anim = None;
+                }
+
                 let spring_active = self.anim.step(
                     dt,
                     self.hovered_widget,
@@ -1145,6 +1336,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     dpi_scale: dpi,
                     mouse_pos: self.mouse_pos,
                     theme: self.anim.theme,
+                    color_scheme: self.anim.color_scheme,
+                    capture_sweep_old,
+                    sweep: active_sweep,
                     content_clip_y: built.content_clip_y,
                     is_video_mode: self.anim.page == AppPage::Playing,
                     zero_copy_video: zero_copy_mode,
@@ -1171,6 +1365,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 // Keep continuous redraws only while springs animate or VinylFlow disc spins;
                 // during active video playback, `UserEvent::VideoFrameReady` wakes the loop per decoded frame.
                 let keep_animating = spring_active
+                    || self.sweep_anim.is_some()
                     || (self.anim.page == AppPage::Home
                         && self.anim.home_style == HomeStyle::VinylFlow);
                 if keep_animating {

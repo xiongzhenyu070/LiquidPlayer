@@ -8,6 +8,7 @@ struct AmbientUniforms {
     video_rect: vec4<f32>,      // [x, y, w, h] in pixels
     primary_color: vec4<f32>,   // [r, g, b, ambient_intensity]
     secondary_color: vec4<f32>, // [r, g, b, video_corner_radius]
+    extra: vec4<f32>,           // [light_mode, 0, 0, 0]
 };
 
 @group(0) @binding(0) var video_tex: texture_2d<f32>;
@@ -92,7 +93,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let p = vec2<f32>((in.uv.x - 0.5) * aspect, in.uv.y - 0.5);
         let t = u_amb.time * 0.35;
 
-        let base_dark = vec3<f32>(0.035, 0.041, 0.062);
+        let is_light = step(0.5, u_amb.extra.x);
+        let base_dark = mix(vec3<f32>(0.035, 0.041, 0.062), vec3<f32>(0.905, 0.925, 0.960), is_light);
         let c1 = u_amb.primary_color.rgb;
         let c2 = u_amb.secondary_color.rgb;
         let c3 = mix(c1, c2, 0.5) * vec3<f32>(0.85, 1.05, 1.15);
@@ -110,10 +112,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             + c1 * (g1 * 0.42 * intensity)
             + c2 * (g2 * 0.36 * intensity)
             + c3 * (g3 * 0.24 * intensity);
+        if (is_light > 0.5) {
+            col = base_dark
+                + (c1 - vec3<f32>(0.55)) * (g1 * 0.28 * intensity)
+                + (c2 - vec3<f32>(0.55)) * (g2 * 0.24 * intensity)
+                + (c3 - vec3<f32>(0.55)) * (g3 * 0.18 * intensity);
+        }
 
         // Subtle vignette for studio atmosphere
         let vig = 1.0 - smoothstep(0.35, 1.15, length(p));
-        col = mix(base_dark * 0.78, col, 0.72 + 0.28 * vig);
+        let edge_base = mix(base_dark * 0.78, base_dark * 0.94, is_light);
+        col = mix(edge_base, col, 0.72 + 0.28 * vig);
         return vec4<f32>(clamp(col + dither, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
 
