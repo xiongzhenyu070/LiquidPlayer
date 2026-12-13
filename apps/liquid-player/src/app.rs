@@ -30,6 +30,35 @@ use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window};
 
 const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+fn compute_zero_copy_dims(
+    win_w: u32,
+    win_h: u32,
+    vid_w: u32,
+    vid_h: u32,
+    is_preview: bool,
+) -> (u32, u32) {
+    let (max_w, max_h) = if is_preview {
+        (win_w.min(640).max(128), win_h.min(360).max(128))
+    } else {
+        (win_w.max(128), win_h.max(128))
+    };
+    let (fit_w, fit_h) = if vid_w >= 16 && vid_h >= 16 {
+        let scale = (max_w as f32 / vid_w as f32)
+            .min(max_h as f32 / vid_h as f32)
+            .min(1.0);
+        (
+            (vid_w as f32 * scale).round() as u32,
+            (vid_h as f32 * scale).round() as u32,
+        )
+    } else {
+        (max_w, max_h)
+    };
+    (
+        align_up(fit_w.clamp(128, 7680) as usize, 2) as u32,
+        align_up(fit_h.clamp(128, 4320) as usize, 2) as u32,
+    )
+}
+
 struct ThemeSweepAnim {
     start: Instant,
     origin: [f32; 2],
@@ -161,6 +190,10 @@ pub struct LiquidPlayerApp {
     eof_handled: bool,
     last_uploaded_gen: u64,
     zero_copy_dims: (u32, u32),
+    pending_ring_resize: Option<Instant>,
+    pending_zero_copy_ring: Option<([wgpu::Texture; 3], (u32, u32))>,
+    has_active_zero_copy_frame: bool,
+    last_video_dims: (u32, u32),
     live_video_colors: Option<([f32; 3], [f32; 3])>,
     rendered_frames: u64,
 
@@ -262,6 +295,10 @@ impl LiquidPlayerApp {
             eof_handled: false,
             last_uploaded_gen: 0,
             zero_copy_dims: (0, 0),
+            pending_ring_resize: None,
+            pending_zero_copy_ring: None,
+            has_active_zero_copy_frame: false,
+            last_video_dims: (0, 0),
             live_video_colors: None,
             rendered_frames: 0,
             mouse_pos: [-100.0, -100.0],
@@ -277,6 +314,13 @@ impl LiquidPlayerApp {
         }
     }
 
+    fn reset_video_ring_state(&mut self) {
+        self.pending_ring_resize = None;
+        self.pending_zero_copy_ring = None;
+        self.has_active_zero_copy_frame = false;
+        self.last_video_dims = (0, 0);
+    }
+
     fn stop_preview(&mut self) {
         if self.preview.active_idx.take().is_some() {
             self.preview.started_at = None;
@@ -290,6 +334,7 @@ impl LiquidPlayerApp {
                     renderer.clear_zero_copy_ring();
                 }
                 self.zero_copy_dims = (0, 0);
+                self.reset_video_ring_state();
             }
         }
     }
@@ -319,20 +364,22 @@ impl LiquidPlayerApp {
         if !mpv.is_zero_copy() {
             return;
         }
-        // Align upward to 64px blocks and cap to min(window, video); cap Home preview to 640x360.
-        let (cap_w, cap_h) = if is_preview {
-            (width.min(640), height.min(360))
-        } else {
-            let st = mpv.state_snapshot();
-            if st.has_video && st.video_w >= 64 && st.video_h >= 64 {
-                (width.min(st.video_w), height.min(st.video_h))
-            } else {
-                (width, height)
-            }
-        };
-        let target_w = align_up(cap_w.clamp(256, 7680) as usize, 64) as u32;
-        let target_h = align_up(cap_h.clamp(256, 4320) as usize, 64) as u32;
-        if self.zero_copy_dims == (target_w, target_h) {
+        let st = mpv.state_snapshot();
+        let (target_w, target_h) = compute_zero_copy_dims(
+            width,
+            height,
+            if st.has_video { st.video_w } else { 0 },
+            if st.has_video { st.video_h } else { 0 },
+            is_preview,
+        );
+        let pending_same = self
+            .pending_zero_copy_ring
+            .as_ref()
+            .map(|p| p.1 == (target_w, target_h))
+            .unwrap_or(false);
+        if (self.zero_copy_dims == (target_w, target_h) && self.pending_zero_copy_ring.is_none())
+            || pending_same
+        {
             return;
         }
 
@@ -352,15 +399,22 @@ impl LiquidPlayerApp {
                         Err(e) => {
                             log::error!("Zero-copy Vulkan import failed: {e}");
                             renderer.clear_zero_copy_ring();
+                            self.reset_video_ring_state();
+                            self.zero_copy_dims = (0, 0);
                             return;
                         }
                     }
                 }
                 if let Ok(arr) = <[wgpu::Texture; 3]>::try_from(imported) {
-                    renderer.set_zero_copy_video_ring(gpu, arr);
-                    self.zero_copy_dims = (target_w, target_h);
+                    if self.has_active_zero_copy_frame {
+                        // Keep the populated previous ring visible until mpv finishes frame 0 on the new ring.
+                        self.pending_zero_copy_ring = Some((arr, (target_w, target_h)));
+                    } else {
+                        renderer.set_zero_copy_video_ring(gpu, arr);
+                        self.zero_copy_dims = (target_w, target_h);
+                    }
                     log::info!(
-                        "Zero-copy D3D11->Vulkan ring active: {}x{} ({})",
+                        "Zero-copy D3D11->Vulkan ring target: {}x{} ({})",
                         handles.width,
                         handles.height,
                         handles.format.label()
@@ -379,6 +433,7 @@ impl LiquidPlayerApp {
             return;
         }
         self.stop_preview();
+        self.reset_video_ring_state();
         self.preview.candidate_idx = None;
         self.preview.finished_idx = None;
         self.demo_preview_pin = None;
@@ -707,6 +762,11 @@ impl LiquidPlayerApp {
                 if let Some(ref mpv) = self.mpv {
                     mpv.stop_to_home();
                 }
+                if let Some(ref mut renderer) = self.renderer {
+                    renderer.clear_zero_copy_ring();
+                }
+                self.zero_copy_dims = (0, 0);
+                self.reset_video_ring_state();
                 self.anim.page = AppPage::Home;
                 self.anim.chrome_reveal.set_target(1.0);
                 if let Some(ref w) = self.window {
@@ -1078,7 +1138,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     renderer.notify_resized(gpu);
                 }
                 if self.anim.page == AppPage::Playing {
-                    self.sync_zero_copy_ring(new_size.width, new_size.height);
+                    if self.zero_copy_dims == (0, 0) {
+                        self.sync_zero_copy_ring(new_size.width, new_size.height);
+                    } else {
+                        self.pending_ring_resize = Some(Instant::now());
+                    }
                 }
                 if let Some(ref w) = self.window {
                     crate::window_fx::apply_window_rounding(w, 16.0);
@@ -1603,19 +1667,6 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     }
                 }
 
-                let (Some(ref win), Some(ref mut gpu), Some(ref mut renderer)) =
-                    (&self.window, &mut self.gpu, &mut self.renderer)
-                else {
-                    return;
-                };
-
-                // 1. Drain newly extracted cover art thumbnails from background worker
-                while let Ok(ready) = self.library.ready_rx.try_recv() {
-                    renderer.upload_cover_art(gpu, ready.id, ready.width, ready.height, &ready.rgba);
-                    self.library.apply_thumb_ready(&ready);
-                }
-
-                // 2. Upload newly decoded video frame from libmpv worker if generation advanced
                 let playback = self
                     .mpv
                     .as_ref()
@@ -1638,17 +1689,56 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 let want_video_upload = (self.anim.page == AppPage::Playing && !is_audio_only)
                     || preview_is_video;
 
+                if self.anim.page == AppPage::Playing && !is_audio_only {
+                    if let Some(cur_sz) = self.window.as_ref().map(|w| w.inner_size()) {
+                        if playback.has_video
+                            && playback.video_w >= 16
+                            && playback.video_h >= 16
+                            && self.last_video_dims != (playback.video_w, playback.video_h)
+                        {
+                            self.last_video_dims = (playback.video_w, playback.video_h);
+                            self.pending_ring_resize = None;
+                            self.sync_zero_copy_ring(cur_sz.width, cur_sz.height);
+                        } else if let Some(t0) = self.pending_ring_resize {
+                            if now.duration_since(t0) >= Duration::from_millis(180) {
+                                self.pending_ring_resize = None;
+                                self.sync_zero_copy_ring(cur_sz.width, cur_sz.height);
+                            }
+                        }
+                    }
+                }
+
+                let (Some(ref win), Some(ref mut gpu), Some(ref mut renderer)) =
+                    (&self.window, &mut self.gpu, &mut self.renderer)
+                else {
+                    return;
+                };
+
+                // 1. Drain newly extracted cover art thumbnails from background worker
+                while let Ok(ready) = self.library.ready_rx.try_recv() {
+                    renderer.upload_cover_art(gpu, ready.id, ready.width, ready.height, &ready.rgba);
+                    self.library.apply_thumb_ready(&ready);
+                }
+
+                // 2. Upload newly decoded video frame from libmpv worker if generation advanced
                 let mut zero_copy_mode = false;
                 if want_video_upload {
                     if let Some(ref mpv) = self.mpv {
                         let cur_gen = mpv.frame_generation();
                         if mpv.is_zero_copy() {
                             if mpv.zero_copy_has_frame() {
+                                if let Some((arr, dims)) = self.pending_zero_copy_ring.take() {
+                                    renderer.set_zero_copy_video_ring(gpu, arr);
+                                    self.zero_copy_dims = dims;
+                                }
+                                self.has_active_zero_copy_frame = true;
                                 zero_copy_mode = true;
                                 renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
                                 if preview_is_video {
                                     self.preview.has_video_frame = true;
                                 }
+                            } else if self.has_active_zero_copy_frame {
+                                zero_copy_mode = true;
                             }
                             if cur_gen != self.last_uploaded_gen {
                                 self.last_uploaded_gen = cur_gen;
@@ -1867,6 +1957,17 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         let tick_ms = if preview_pending { 100 } else { 250 };
         let mut wake_at: Option<Instant> = None;
 
+        if let Some(t0) = self.pending_ring_resize {
+            let resize_due = t0 + Duration::from_millis(180);
+            if now >= resize_due {
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            } else {
+                wake_at = Some(resize_due);
+            }
+        }
+
         if need_tick {
             let next_tick = self.last_fallback_tick + Duration::from_millis(tick_ms);
             if now >= next_tick {
@@ -1874,9 +1975,16 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
-                wake_at = Some(now + Duration::from_millis(tick_ms));
+                let tick_wake = now + Duration::from_millis(tick_ms);
+                wake_at = Some(match wake_at {
+                    Some(w) if w < tick_wake => w,
+                    _ => tick_wake,
+                });
             } else {
-                wake_at = Some(next_tick);
+                wake_at = Some(match wake_at {
+                    Some(w) if w < next_tick => w,
+                    _ => next_tick,
+                });
             }
         }
 
@@ -1917,5 +2025,18 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_zero_copy_dims;
+
+    #[test]
+    fn zero_copy_dims_preserve_vertical_and_widescreen_aspect() {
+        assert_eq!(compute_zero_copy_dims(1280, 800, 1080, 1920, false), (450, 800));
+        assert_eq!(compute_zero_copy_dims(1280, 800, 3840, 2160, false), (1280, 720));
+        assert_eq!(compute_zero_copy_dims(3840, 2160, 1920, 1080, false), (1920, 1080));
+        assert_eq!(compute_zero_copy_dims(1280, 800, 1080, 1920, true), (204, 360));
     }
 }

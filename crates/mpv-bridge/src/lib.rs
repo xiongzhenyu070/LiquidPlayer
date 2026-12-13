@@ -287,6 +287,7 @@ impl MpvEngine {
         let _ = Self::set_opt_str(&api, handle, "vd-lavc-dr", "yes");
         let _ = Self::set_opt_str(&api, handle, "vd-lavc-threads", "0");
         let _ = Self::set_opt_str(&api, handle, "keep-open", "yes");
+        let _ = Self::set_opt_str(&api, handle, "keepaspect", "no");
         let _ = Self::set_opt_str(&api, handle, "idle", "yes");
         let _ = Self::set_opt_str(&api, handle, "audio-pitch-correction", "yes");
         let _ = Self::set_opt_str(&api, handle, "sub-auto", "fuzzy");
@@ -416,6 +417,8 @@ impl MpvEngine {
         Self::observe(&api, handle, 14, "video-params/gamma", MPV_FORMAT_STRING);
         Self::observe(&api, handle, 15, "video-params/primaries", MPV_FORMAT_STRING);
         Self::observe(&api, handle, 16, "container-fps", MPV_FORMAT_DOUBLE);
+        Self::observe(&api, handle, 17, "dwidth", MPV_FORMAT_INT64);
+        Self::observe(&api, handle, 18, "dheight", MPV_FORMAT_INT64);
 
         let wake_signal = Arc::new(WakeSignal::new());
         let wake_raw_ptr = Arc::as_ptr(&wake_signal);
@@ -840,11 +843,23 @@ impl MpvEngine {
                 (7, MPV_FORMAT_FLAG) => st.muted = *(prop.data as *const c_int) != 0,
                 (8, MPV_FORMAT_INT64) => {
                     let w = *(prop.data as *const i64);
-                    if w > 0 {
+                    if w > 0 && st.video_w == 0 {
                         st.video_w = w as u32;
                     }
                 }
                 (9, MPV_FORMAT_INT64) => {
+                    let h = *(prop.data as *const i64);
+                    if h > 0 && st.video_h == 0 {
+                        st.video_h = h as u32;
+                    }
+                }
+                (17, MPV_FORMAT_INT64) => {
+                    let w = *(prop.data as *const i64);
+                    if w > 0 {
+                        st.video_w = w as u32;
+                    }
+                }
+                (18, MPV_FORMAT_INT64) => {
                     let h = *(prop.data as *const i64);
                     if h > 0 {
                         st.video_h = h as u32;
@@ -890,6 +905,8 @@ impl MpvEngine {
             st.paused = false;
             st.eof_reached = false;
             st.has_video = false;
+            st.video_w = 0;
+            st.video_h = 0;
             st.hwdec_current.clear();
             st.video_codec.clear();
             st.pixel_format.clear();

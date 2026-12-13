@@ -1071,7 +1071,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "liquid-glass"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "glyphon",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "liquid-player"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "env_logger",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "mpv-bridge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading 0.9.1",
  "log",

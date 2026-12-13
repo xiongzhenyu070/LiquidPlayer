@@ -21,7 +21,7 @@
 
 ## 下载与安装（Windows）
 
-前往 [Releases](../../releases) 下载简体中文安装程序 **`LiquidPlayer-Setup-0.1.0.exe`**：
+前往 [Releases](../../releases) 下载简体中文安装程序 **`LiquidPlayer-Setup-0.1.1.exe`**：
 - 免管理员权限（默认安装到当前用户目录）；
 - 自动配置开始菜单快捷方式并登记 31 种常见音视频格式，安装完成后可直接在系统「默认应用」中一键设为默认播放器；
 - 便携绿色运行也可直接将 `liquid-player.exe` 与 `libmpv-2.dll` 放在同目录使用，或使用 `packaging/install.ps1` / `packaging/uninstall.ps1`。
