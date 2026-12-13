@@ -4,6 +4,7 @@
 //! - Mode B: QQ-Music inspired horizontal 3D CoverFlow vinyl stage with emerging spinning disc
 //! - Mode C: Playback view with floating refracting Liquid Glass control capsule & slide-over playlist drawer
 
+use crate::config::AppConfig;
 use crate::library::MediaItem;
 use liquid_glass::{
     compute_aspect_fit, ColorScheme, CoverCard, GlassPanel, GlassTheme, IconId, Rect, Spring,
@@ -35,9 +36,23 @@ pub enum WidgetId {
     TopOpenFile,
     TopOpenFolder,
     TopPlaylistToggle,
+    TopSettingsToggle,
     WinMinimize,
     WinMaximize,
     WinClose,
+    SettingsBackdrop,
+    SettingsCardBody,
+    SettingsTabGeneral,
+    SettingsTabAbout,
+    SettingsClose,
+    SetToggleScheme,
+    SetToggleTheme,
+    SetToggleWave,
+    SetTogglePreview,
+    SetCyclePreviewDur,
+    SetToggleResume,
+    SetToggleRememberVol,
+    SetToggleDefaultHome,
     HeroOpenVideo,
     HeroOpenFolder,
     VinylPlayCurrent,
@@ -76,6 +91,10 @@ pub struct UiAnimator {
     pub chrome_reveal: Spring,    // 1.0 = visible, 0.0 = auto-hidden during fullscreen/playback
     pub drawer_open: bool,
     pub drawer_reveal: Spring,    // 0.0 = closed, 1.0 = open
+    pub settings_open: bool,
+    pub settings_reveal: Spring,  // 0.0 = closed, 1.0 = open
+    pub settings_tab: usize,      // 0 = General, 1 = About
+    pub settings_tab_morph: Spring,
     pub carousel_pos: Spring,     // Continuous selected album index in 3D VinylFlow
     pub selected_idx: usize,
     pub grid_scroll: Spring,
@@ -109,6 +128,10 @@ impl UiAnimator {
             chrome_reveal: Spring::new(1.0, SpringConfig::FLUID),
             drawer_open: false,
             drawer_reveal: Spring::new(0.0, SpringConfig::FLUID),
+            settings_open: false,
+            settings_reveal: Spring::new(0.0, SpringConfig::BOUNCY),
+            settings_tab: 0,
+            settings_tab_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             carousel_pos: Spring::new(0.0, SpringConfig::CAROUSEL),
             selected_idx: 0,
             grid_scroll: Spring::new(0.0, SpringConfig::FLUID),
@@ -144,6 +167,18 @@ impl UiAnimator {
             HomeStyle::VinylFlow => HomeStyle::Efficiency,
         };
         self.set_home_style(next);
+    }
+
+    pub fn set_settings_open(&mut self, open: bool) {
+        self.settings_open = open;
+        self.settings_reveal.set_target(if open { 1.0 } else { 0.0 });
+        self.settings_reveal.impulse(if open { 2.0 } else { -1.6 });
+    }
+
+    pub fn set_settings_tab(&mut self, tab: usize) {
+        self.settings_tab = tab.min(1);
+        self.settings_tab_morph.set_target(self.settings_tab as f32);
+        self.settings_tab_morph.impulse(if self.settings_tab == 1 { 2.2 } else { -2.2 });
     }
 
     pub fn toggle_theme(&mut self) -> GlassTheme {
@@ -227,6 +262,14 @@ impl UiAnimator {
         }
         if !self.drawer_reveal.is_settled(1e-3) {
             self.drawer_reveal.step(dt);
+            animating = true;
+        }
+        if !self.settings_reveal.is_settled(1e-3) {
+            self.settings_reveal.step(dt);
+            animating = true;
+        }
+        if !self.settings_tab_morph.is_settled(1e-3) {
+            self.settings_tab_morph.step(dt);
             animating = true;
         }
         if !self.carousel_pos.is_settled(1e-3) {
@@ -342,8 +385,8 @@ struct ThemePalette {
 fn theme_palette(theme: GlassTheme, scheme: ColorScheme) -> ThemePalette {
     match (theme, scheme) {
         (GlassTheme::LiquidNative, ColorScheme::Dark) => ThemePalette {
-            top_bar: [1.0, 1.0, 1.0, 0.04],
-            surface: [1.0, 1.0, 1.0, 0.04],
+            top_bar: [0.08, 0.10, 0.14, 0.18],
+            surface: [0.06, 0.08, 0.12, 0.14],
             accent_pill: [1.0, 1.0, 1.0, 0.22],
             accent_glow: 0.12,
             button: [1.0, 1.0, 1.0, 0.06],
@@ -434,6 +477,7 @@ pub fn build_ui_frame(
     is_fullscreen: bool,
     backend_label: &str,
     anim: &mut UiAnimator,
+    cfg: &AppConfig,
     items: &[MediaItem],
     playback: &PlaybackState,
     active_play_idx: Option<usize>,
@@ -549,6 +593,14 @@ pub fn build_ui_frame(
     }
 
     // =========================================================================
+    // 3.5. SETTINGS MODAL DIMMED BACKDROP (below TopBar so TopBar stays crisp)
+    // =========================================================================
+    let settings_t = anim.settings_reveal.value.clamp(0.0, 1.15);
+    if settings_t > 0.01 {
+        build_settings_backdrop(win_w, win_h, settings_t, anim, &mut panels, &mut hits);
+    }
+
+    // =========================================================================
     // 4. GLOBAL TOP LIQUID GLASS NAVIGATION BAR
     // =========================================================================
     let top_y_offset = (1.0 - chrome_t) * (-68.0 * s);
@@ -567,7 +619,7 @@ pub fn build_ui_frame(
         let mut bar_panel = GlassPanel::capsule(top_bar_rect, 25.0 * s);
         bar_panel.layer = UiLayer::Overlay;
         bar_panel.opacity = chrome_alpha;
-        bar_panel.blur_mix = if pal.is_native { 0.80 } else { 0.86 };
+        bar_panel.blur_mix = 0.92;
         bar_panel.ior_strength = if pal.is_native { 1.15 } else { 1.05 };
         bar_panel.tint_rgba = pal.top_bar;
         panels.push(bar_panel);
@@ -679,7 +731,7 @@ pub fn build_ui_frame(
             } else {
                 ((badge_str.chars().count() as f32) * 7.2 + 24.0).clamp(110.0, 290.0) * s
             };
-            let right_controls_reserve = 346.0 * s + badge_w;
+            let right_controls_reserve = 382.0 * s + badge_w;
             let max_title_w = (top_bar_rect.w - right_controls_reserve - 120.0 * s).max(80.0 * s);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
@@ -702,7 +754,7 @@ pub fn build_ui_frame(
             });
 
             if !badge_str.is_empty() && top_bar_rect.w > 680.0 * s {
-                let badge_x = top_bar_rect.x + top_bar_rect.w - 344.0 * s - badge_w;
+                let badge_x = top_bar_rect.x + top_bar_rect.w - 380.0 * s - badge_w;
                 let badge_rect = Rect::new(badge_x, top_bar_rect.y + 12.0 * s, badge_w, 26.0 * s);
                 let mut b_panel = GlassPanel::capsule(badge_rect, 13.0 * s);
                 b_panel.layer = UiLayer::Overlay;
@@ -827,6 +879,7 @@ pub fn build_ui_frame(
             (WidgetId::WinClose, IconId::Close, true),
             (WidgetId::WinMaximize, IconId::Maximize, false),
             (WidgetId::WinMinimize, IconId::Minimize, false),
+            (WidgetId::TopSettingsToggle, IconId::Settings, false),
             (WidgetId::TopPlaylistToggle, IconId::Playlist, false),
             (WidgetId::TopOpenFile, IconId::Folder, false),
         ];
@@ -846,7 +899,9 @@ pub fn build_ui_frame(
             b.icon_scale = 0.38;
             b.tint_rgba = if is_danger && hv > 0.05 {
                 [0.95, 0.26, 0.32, 0.45 * hv.min(1.0)]
-            } else if wid == WidgetId::TopPlaylistToggle && anim.drawer_open {
+            } else if (wid == WidgetId::TopPlaylistToggle && anim.drawer_open)
+                || (wid == WidgetId::TopSettingsToggle && anim.settings_open)
+            {
                 pal.accent_pill
             } else {
                 pal.button
@@ -998,7 +1053,24 @@ pub fn build_ui_frame(
     }
 
     // =========================================================================
-    // 5. DYNAMIC ISLAND HUD TOAST CAPSULE
+    // 5. GLASS SETTINGS & ABOUT MODAL
+    // =========================================================================
+    if settings_t > 0.01 {
+        build_settings_modal(
+            win_w,
+            win_h,
+            s,
+            settings_t,
+            anim,
+            cfg,
+            &mut panels,
+            &mut labels,
+            &mut hits,
+        );
+    }
+
+    // =========================================================================
+    // 6. DYNAMIC ISLAND HUD TOAST CAPSULE
     // =========================================================================
     let toast_t = anim.toast_reveal.value.clamp(0.0, 1.15);
     if toast_t > 0.01 && !anim.toast_text.is_empty() {
@@ -1064,101 +1136,8 @@ fn build_efficiency_home(
 ) {
     let pad_x = 32.0 * s;
     let content_w = (win_w - pad_x * 2.0).max(360.0);
-    let hero_y = 82.0 * s;
+    let content_top = 82.0 * s;
     let hero_h = 82.0 * s;
-    let hero_rect = Rect::new(pad_x, hero_y, content_w, hero_h);
-
-    let pal = theme_palette(anim.theme, anim.color_scheme);
-    let mut hero = GlassPanel::capsule(hero_rect, 22.0 * s);
-    hero.opacity = alpha;
-    hero.tint_rgba = pal.surface;
-    panels.push(hero);
-
-    labels.push(TextLabel {
-        layer: UiLayer::Content,
-        text: format!("高效片库 · {} 部就绪", items.len()),
-        x: hero_rect.x + 24.0 * s,
-        y: hero_rect.y + 16.0 * s,
-        max_w: content_w * 0.58,
-        max_h: 28.0 * s,
-        font_size: 18.0 * s,
-        line_height: 24.0 * s,
-        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
-        bold: true,
-        centered: false,
-        clip_bounds: None,
-    });
-    labels.push(TextLabel {
-        layer: UiLayer::Content,
-        text: "支持全编码硬解 · 拖入任意视频/文件夹/外挂字幕即播 · 按 Tab 切换 3D 唱片氛围".to_string(),
-        x: hero_rect.x + 24.0 * s,
-        y: hero_rect.y + 45.0 * s,
-        max_w: content_w * 0.65,
-        max_h: 22.0 * s,
-        font_size: 12.5 * s,
-        line_height: 18.0 * s,
-        color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * alpha) as u8],
-        bold: false,
-        centered: false,
-        clip_bounds: None,
-    });
-
-    // Quick action pills inside hero banner
-    let btn_w = 122.0 * s;
-    let btn_h = 40.0 * s;
-    let open_folder_r = Rect::new(
-        hero_rect.x + hero_rect.w - btn_w - 20.0 * s,
-        hero_rect.y + 21.0 * s,
-        btn_w,
-        btn_h,
-    );
-    let open_video_r = Rect::new(
-        open_folder_r.x - btn_w - 12.0 * s,
-        hero_rect.y + 21.0 * s,
-        btn_w,
-        btn_h,
-    );
-
-    for (wid, rect, text, primary) in [
-        (WidgetId::HeroOpenVideo, open_video_r, "+ 打开视频", true),
-        (WidgetId::HeroOpenFolder, open_folder_r, "+ 导入目录", false),
-    ] {
-        let hv = anim.hover_val(wid);
-        let pv = anim.press_val(wid);
-        let mut p = GlassPanel::capsule(rect, 20.0 * s);
-        p.opacity = alpha;
-        p.hover = hv;
-        p.press = pv;
-        p.glow = if primary { pal.accent_glow } else { 0.08 };
-        p.tint_rgba = if primary {
-            pal.accent_pill
-        } else {
-            pal.button
-        };
-        panels.push(p);
-        labels.push(TextLabel {
-            layer: UiLayer::Content,
-            text: text.to_string(),
-            x: rect.x,
-            y: rect.y + 10.0 * s,
-            max_w: rect.w,
-            max_h: rect.h,
-            font_size: 13.5 * s,
-            line_height: 19.0 * s,
-            color: if primary {
-                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
-            } else {
-                [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8]
-            },
-            bold: true,
-            centered: true,
-            clip_bounds: None,
-        });
-        hits.push(HitRegion { id: wid, rect });
-    }
-
-    // Responsive media card grid
-    let grid_top = hero_y + hero_h + 20.0 * s;
     let gap = 18.0 * s;
     let cols = ((content_w / (245.0 * s)).floor() as usize).clamp(2, 5);
     let card_w = (content_w - gap * ((cols - 1) as f32)) / (cols as f32);
@@ -1166,18 +1145,128 @@ fn build_efficiency_home(
     let card_h = thumb_h + 62.0 * s;
 
     let rows = (items.len() + cols - 1) / cols;
-    let total_grid_h = (rows as f32) * (card_h + gap);
-    let visible_h = (win_h - grid_top - 24.0 * s).max(120.0);
-    anim.grid_max_scroll = (total_grid_h - visible_h).max(0.0);
+    let total_content_h = hero_h + 20.0 * s + (rows as f32) * (card_h + gap);
+    let visible_h = (win_h - content_top - 24.0 * s).max(120.0);
+    anim.grid_max_scroll = (total_content_h - visible_h).max(0.0);
     let scroll_y = anim.grid_scroll.value.clamp(0.0, anim.grid_max_scroll);
+
+    let hero_y = content_top - scroll_y;
+    let hero_rect = Rect::new(pad_x, hero_y, content_w, hero_h);
+    let clip_top = (74.0 * s).round() as i32;
+    let content_clip = Some([0, clip_top, win_w as i32, win_h as i32]);
+
+    let pal = theme_palette(anim.theme, anim.color_scheme);
+    if hero_y + hero_h > 0.0 {
+        let mut hero = GlassPanel::capsule(hero_rect, 22.0 * s);
+        hero.opacity = alpha;
+        hero.blur_mix = 0.88;
+        hero.tint_rgba = pal.surface;
+        panels.push(hero);
+
+        if hero_rect.y + 44.0 * s > clip_top as f32 {
+            labels.push(TextLabel {
+                layer: UiLayer::Content,
+                text: format!("高效片库 · {} 部就绪", items.len()),
+                x: hero_rect.x + 24.0 * s,
+                y: hero_rect.y + 16.0 * s,
+                max_w: content_w * 0.58,
+                max_h: 28.0 * s,
+                font_size: 18.0 * s,
+                line_height: 24.0 * s,
+                color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
+                bold: true,
+                centered: false,
+                clip_bounds: content_clip,
+            });
+        }
+        if hero_rect.y + 67.0 * s > clip_top as f32 {
+            labels.push(TextLabel {
+                layer: UiLayer::Content,
+                text: "支持全编码硬解 · 拖入任意视频/文件夹/外挂字幕即播 · 按 Tab 切换 3D 唱片氛围".to_string(),
+                x: hero_rect.x + 24.0 * s,
+                y: hero_rect.y + 45.0 * s,
+                max_w: content_w * 0.65,
+                max_h: 22.0 * s,
+                font_size: 12.5 * s,
+                line_height: 18.0 * s,
+                color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * alpha) as u8],
+                bold: false,
+                centered: false,
+                clip_bounds: content_clip,
+            });
+        }
+
+        // Quick action pills inside hero banner
+        let btn_w = 122.0 * s;
+        let btn_h = 40.0 * s;
+        let open_folder_r = Rect::new(
+            hero_rect.x + hero_rect.w - btn_w - 20.0 * s,
+            hero_rect.y + 21.0 * s,
+            btn_w,
+            btn_h,
+        );
+        let open_video_r = Rect::new(
+            open_folder_r.x - btn_w - 12.0 * s,
+            hero_rect.y + 21.0 * s,
+            btn_w,
+            btn_h,
+        );
+
+        for (wid, rect, text, primary) in [
+            (WidgetId::HeroOpenVideo, open_video_r, "+ 打开视频", true),
+            (WidgetId::HeroOpenFolder, open_folder_r, "+ 导入目录", false),
+        ] {
+            let hv = anim.hover_val(wid);
+            let pv = anim.press_val(wid);
+            let mut p = GlassPanel::capsule(rect, 20.0 * s);
+            p.opacity = alpha;
+            p.hover = hv;
+            p.press = pv;
+            p.glow = if primary { pal.accent_glow } else { 0.08 };
+            p.tint_rgba = if primary {
+                pal.accent_pill
+            } else {
+                pal.button
+            };
+            panels.push(p);
+            if rect.y + rect.h > clip_top as f32 {
+                labels.push(TextLabel {
+                    layer: UiLayer::Content,
+                    text: text.to_string(),
+                    x: rect.x,
+                    y: rect.y + 10.0 * s,
+                    max_w: rect.w,
+                    max_h: rect.h,
+                    font_size: 13.5 * s,
+                    line_height: 19.0 * s,
+                    color: if primary {
+                        [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
+                    } else {
+                        [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8]
+                    },
+                    bold: true,
+                    centered: true,
+                    clip_bounds: content_clip,
+                });
+                let hit_top = rect.y.max(clip_top as f32);
+                hits.push(HitRegion {
+                    id: wid,
+                    rect: Rect::new(rect.x, hit_top, rect.w, (rect.y + rect.h - hit_top).max(1.0)),
+                });
+            }
+        }
+    }
+
+    // Responsive media card grid (cards scrolled behind top bar stay in scene_tex for real-time Gaussian blur)
+    let grid_top = hero_y + hero_h + 20.0 * s;
 
     for (idx, item) in items.iter().enumerate() {
         let col = idx % cols;
         let row = idx / cols;
         let cx = pad_x + (col as f32) * (card_w + gap);
-        let cy = grid_top + (row as f32) * (card_h + gap) - scroll_y;
+        let cy = grid_top + (row as f32) * (card_h + gap);
 
-        if cy + card_h < grid_top - 20.0 * s || cy > win_h + 10.0 * s {
+        if cy + card_h < 0.0 || cy > win_h + 10.0 * s {
             continue;
         }
 
@@ -1239,25 +1328,27 @@ fn build_efficiency_home(
         });
 
         let text_top = rect.y + thumb_pad + th + 8.0 * s;
-        labels.push(TextLabel {
-            layer: UiLayer::Content,
-            text: item.title.clone(),
-            x: rect.x + 14.0 * s,
-            y: text_top,
-            max_w: card_w - 28.0 * s,
-            max_h: 22.0 * s,
-            font_size: 13.5 * s,
-            line_height: 19.0 * s,
-            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
-            bold: true,
-            centered: false,
-            clip_bounds: Some([
-                (rect.x + 10.0 * s) as i32,
-                text_top as i32,
-                (rect.x + card_w - 10.0 * s) as i32,
-                (text_top + 22.0 * s) as i32,
-            ]),
-        });
+        if text_top + 22.0 * s > clip_top as f32 {
+            labels.push(TextLabel {
+                layer: UiLayer::Content,
+                text: item.title.clone(),
+                x: rect.x + 14.0 * s,
+                y: text_top,
+                max_w: card_w - 28.0 * s,
+                max_h: 22.0 * s,
+                font_size: 13.5 * s,
+                line_height: 19.0 * s,
+                color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
+                bold: true,
+                centered: false,
+                clip_bounds: Some([
+                    (rect.x + 10.0 * s) as i32,
+                    (text_top as i32).max(clip_top),
+                    (rect.x + card_w - 10.0 * s) as i32,
+                    (text_top + 22.0 * s) as i32,
+                ]),
+            });
+        }
 
         let sub_text = if item.resume_sec > 1.0 && item.duration_sec > 1.0 {
             format!(
@@ -1271,23 +1362,35 @@ fn build_efficiency_home(
             item.subtitle_tag.clone()
         };
 
-        labels.push(TextLabel {
-            layer: UiLayer::Content,
-            text: sub_text,
-            x: rect.x + 14.0 * s,
-            y: text_top + 22.0 * s,
-            max_w: card_w - 28.0 * s,
-            max_h: 18.0 * s,
-            font_size: 11.5 * s,
-            line_height: 16.0 * s,
-            color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (220.0 * alpha) as u8],
-            bold: false,
-            centered: false,
-            clip_bounds: None,
-        });
+        let sub_top = text_top + 22.0 * s;
+        if sub_top + 18.0 * s > clip_top as f32 {
+            labels.push(TextLabel {
+                layer: UiLayer::Content,
+                text: sub_text,
+                x: rect.x + 14.0 * s,
+                y: sub_top,
+                max_w: card_w - 28.0 * s,
+                max_h: 18.0 * s,
+                font_size: 11.5 * s,
+                line_height: 16.0 * s,
+                color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (220.0 * alpha) as u8],
+                bold: false,
+                centered: false,
+                clip_bounds: Some([
+                    (rect.x + 10.0 * s) as i32,
+                    (sub_top as i32).max(clip_top),
+                    (rect.x + card_w - 10.0 * s) as i32,
+                    (sub_top + 18.0 * s) as i32,
+                ]),
+            });
+        }
 
-        if rect.y >= grid_top - 8.0 * s {
-            hits.push(HitRegion { id: wid, rect });
+        if rect.y + rect.h > clip_top as f32 {
+            let hit_top = rect.y.max(clip_top as f32);
+            hits.push(HitRegion {
+                id: wid,
+                rect: Rect::new(rect.x, hit_top, rect.w, (rect.y + rect.h - hit_top).max(1.0)),
+            });
         }
     }
 }
@@ -1840,6 +1943,515 @@ fn build_playlist_drawer(
         });
 
         hits.push(HitRegion { id: wid, rect: ir });
+    }
+}
+
+fn build_settings_backdrop(
+    win_w: f32,
+    win_h: f32,
+    settings_t: f32,
+    anim: &UiAnimator,
+    panels: &mut Vec<GlassPanel>,
+    hits: &mut Vec<HitRegion>,
+) {
+    let alpha = settings_t.clamp(0.0, 1.0);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
+    let full_rect = Rect::new(0.0, 0.0, win_w, win_h);
+    let mut backdrop = GlassPanel::capsule(full_rect, 0.0);
+    backdrop.layer = UiLayer::Overlay;
+    backdrop.opacity = alpha * 0.94;
+    backdrop.ior_strength = 0.0;
+    backdrop.blur_mix = 0.78;
+    backdrop.shadow = 0.0;
+    backdrop.tint_rgba = if pal.is_light {
+        [0.92, 0.94, 0.98, 0.36]
+    } else {
+        [0.02, 0.03, 0.06, 0.56]
+    };
+    panels.push(backdrop);
+    hits.push(HitRegion {
+        id: WidgetId::SettingsBackdrop,
+        rect: full_rect,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_settings_modal(
+    win_w: f32,
+    win_h: f32,
+    s: f32,
+    settings_t: f32,
+    anim: &UiAnimator,
+    cfg: &AppConfig,
+    panels: &mut Vec<GlassPanel>,
+    labels: &mut Vec<TextLabel>,
+    hits: &mut Vec<HitRegion>,
+) {
+    let alpha = settings_t.clamp(0.0, 1.0);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
+    let tp = pal.text_primary;
+    let ts = pal.text_secondary;
+
+    // Centered floating Liquid Glass Settings Card with spring scale & rise
+    let base_w = (540.0 * s).min(win_w - 44.0 * s);
+    let base_h = (474.0 * s).min(win_h - 92.0 * s);
+    let scale = 0.94 + 0.06 * settings_t;
+    let cw = base_w * scale;
+    let ch = base_h * scale;
+    let cx = (win_w - cw) * 0.5;
+    let cy = ((win_h - ch) * 0.5 + 18.0 * s) + (1.0 - settings_t) * 26.0 * s;
+    let card_r = Rect::new(cx, cy, cw, ch);
+
+    let mut card = GlassPanel::capsule(card_r, 24.0 * s);
+    card.layer = UiLayer::Overlay;
+    card.opacity = alpha;
+    card.blur_mix = 0.94;
+    card.ior_strength = if pal.is_native { 1.18 } else { 1.06 };
+    card.shadow = 0.95;
+    card.tint_rgba = if pal.is_light {
+        [0.95, 0.97, 1.0, 0.68]
+    } else {
+        [0.07, 0.09, 0.14, 0.62]
+    };
+    panels.push(card);
+    // Block backdrop clicks inside card bounds
+    hits.push(HitRegion {
+        id: WidgetId::SettingsCardBody,
+        rect: card_r,
+    });
+
+    // Header: Title + Segmented [常规设置 | 关于] switch + Close button
+    let head_y = card_r.y + 18.0 * s;
+    labels.push(TextLabel {
+        layer: UiLayer::Overlay,
+        text: "偏好设置".to_string(),
+        x: card_r.x + 24.0 * s,
+        y: head_y + 4.0 * s,
+        max_w: 140.0 * s,
+        max_h: 26.0 * s,
+        font_size: 16.5 * s,
+        line_height: 22.0 * s,
+        color: [tp[0], tp[1], tp[2], (255.0 * alpha) as u8],
+        bold: true,
+        centered: false,
+        clip_bounds: None,
+    });
+
+    let tab_w = 176.0 * s;
+    let tab_h = 32.0 * s;
+    let tab_r = Rect::new(card_r.x + (cw - tab_w) * 0.5, head_y, tab_w, tab_h);
+    let mut tab_track = GlassPanel::capsule(tab_r, 16.0 * s);
+    tab_track.layer = UiLayer::Overlay;
+    tab_track.opacity = alpha;
+    tab_track.shadow = 0.2;
+    tab_track.tint_rgba = pal.switch_track;
+    panels.push(tab_track);
+
+    let tab_slide = anim.settings_tab_morph.value.clamp(0.0, 1.0);
+    let tab_half = (tab_w - 4.0 * s) * 0.5;
+    let mut tab_pill = GlassPanel::capsule(
+        Rect::new(tab_r.x + 2.0 * s + tab_half * tab_slide, tab_r.y + 2.0 * s, tab_half, tab_h - 4.0 * s),
+        (tab_h - 4.0 * s) * 0.5,
+    );
+    tab_pill.layer = UiLayer::Overlay;
+    tab_pill.opacity = alpha;
+    tab_pill.ior_strength = 1.22;
+    tab_pill.shadow = 0.35;
+    tab_pill.glow = pal.accent_glow;
+    tab_pill.tint_rgba = pal.accent_pill;
+    panels.push(tab_pill);
+
+    let tab_gen_r = Rect::new(tab_r.x, tab_r.y, tab_w * 0.5, tab_h);
+    let tab_abt_r = Rect::new(tab_r.x + tab_w * 0.5, tab_r.y, tab_w * 0.5, tab_h);
+    for (r, txt, active, wid) in [
+        (tab_gen_r, "常规", anim.settings_tab == 0, WidgetId::SettingsTabGeneral),
+        (tab_abt_r, "关于", anim.settings_tab == 1, WidgetId::SettingsTabAbout),
+    ] {
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: txt.to_string(),
+            x: r.x,
+            y: r.y + 7.0 * s,
+            max_w: r.w,
+            max_h: r.h,
+            font_size: 12.5 * s,
+            line_height: 17.0 * s,
+            color: if active {
+                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
+            } else {
+                [ts[0], ts[1], ts[2], (230.0 * alpha) as u8]
+            },
+            bold: active,
+            centered: true,
+            clip_bounds: None,
+        });
+        hits.push(HitRegion { id: wid, rect: r });
+    }
+
+    let close_sz = 30.0 * s;
+    let close_r = Rect::new(card_r.x + cw - close_sz - 20.0 * s, head_y + 1.0 * s, close_sz, close_sz);
+    let mut close_btn = GlassPanel::capsule(close_r, close_sz * 0.5);
+    close_btn.layer = UiLayer::Overlay;
+    close_btn.opacity = alpha;
+    close_btn.hover = anim.hover_val(WidgetId::SettingsClose);
+    close_btn.press = anim.press_val(WidgetId::SettingsClose);
+    close_btn.shadow = 0.25;
+    close_btn.icon = IconId::Close;
+    close_btn.icon_scale = 0.38;
+    close_btn.tint_rgba = pal.button;
+    panels.push(close_btn);
+    hits.push(HitRegion {
+        id: WidgetId::SettingsClose,
+        rect: close_r,
+    });
+
+    let body_x = card_r.x + 22.0 * s;
+    let body_w = cw - 44.0 * s;
+    let mut y = head_y + 48.0 * s;
+
+    if anim.settings_tab == 0 {
+        let row_h = 44.0 * s;
+        let row_gap = 7.0 * s;
+
+        let push_row_bg = |panels: &mut Vec<GlassPanel>, ry: f32| {
+            let mut rp = GlassPanel::capsule(Rect::new(body_x, ry, body_w, row_h), 14.0 * s);
+            rp.layer = UiLayer::Overlay;
+            rp.opacity = alpha * 0.92;
+            rp.blur_mix = 0.85;
+            rp.shadow = 0.15;
+            rp.tint_rgba = if pal.is_light {
+                [0.98, 0.99, 1.0, 0.52]
+            } else {
+                [0.11, 0.14, 0.21, 0.34]
+            };
+            panels.push(rp);
+        };
+        let push_row_label = |labels: &mut Vec<TextLabel>, ry: f32, title: &str, desc: &str| {
+            labels.push(TextLabel {
+                layer: UiLayer::Overlay,
+                text: title.to_string(),
+                x: body_x + 14.0 * s,
+                y: ry + 7.0 * s,
+                max_w: body_w * 0.56,
+                max_h: 18.0 * s,
+                font_size: 13.0 * s,
+                line_height: 17.0 * s,
+                color: [tp[0], tp[1], tp[2], (255.0 * alpha) as u8],
+                bold: true,
+                centered: false,
+                clip_bounds: None,
+            });
+            labels.push(TextLabel {
+                layer: UiLayer::Overlay,
+                text: desc.to_string(),
+                x: body_x + 14.0 * s,
+                y: ry + 24.0 * s,
+                max_w: body_w * 0.56,
+                max_h: 14.0 * s,
+                font_size: 10.5 * s,
+                line_height: 14.0 * s,
+                color: [ts[0], ts[1], ts[2], (220.0 * alpha) as u8],
+                bold: false,
+                centered: false,
+                clip_bounds: None,
+            });
+        };
+        let push_seg_switch = |panels: &mut Vec<GlassPanel>,
+                               labels: &mut Vec<TextLabel>,
+                               hits: &mut Vec<HitRegion>,
+                               wid: WidgetId,
+                               rect: Rect,
+                               left_lbl: &str,
+                               right_lbl: &str,
+                               is_right: bool| {
+            let mut trk = GlassPanel::capsule(rect, rect.h * 0.5);
+            trk.layer = UiLayer::Overlay;
+            trk.opacity = alpha;
+            trk.hover = anim.hover_val(wid);
+            trk.press = anim.press_val(wid);
+            trk.shadow = 0.18;
+            trk.tint_rgba = pal.switch_track;
+            panels.push(trk);
+
+            let half = (rect.w - 4.0 * s) * 0.5;
+            let th_x = rect.x + 2.0 * s + if is_right { half } else { 0.0 };
+            let mut th = GlassPanel::capsule(
+                Rect::new(th_x, rect.y + 2.0 * s, half, rect.h - 4.0 * s),
+                (rect.h - 4.0 * s) * 0.5,
+            );
+            th.layer = UiLayer::Overlay;
+            th.opacity = alpha;
+            th.ior_strength = 1.22;
+            th.shadow = 0.30;
+            th.glow = if is_right { pal.accent_glow } else { 0.06 };
+            th.tint_rgba = pal.accent_pill;
+            panels.push(th);
+
+            for (i, txt) in [left_lbl, right_lbl].iter().enumerate() {
+                let active = (i == 1) == is_right;
+                labels.push(TextLabel {
+                    layer: UiLayer::Overlay,
+                    text: (*txt).to_string(),
+                    x: rect.x + 2.0 * s + (i as f32) * half,
+                    y: rect.y + 6.0 * s,
+                    max_w: half,
+                    max_h: rect.h,
+                    font_size: 11.0 * s,
+                    line_height: 15.0 * s,
+                    color: if active {
+                        [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
+                    } else {
+                        [ts[0], ts[1], ts[2], (220.0 * alpha) as u8]
+                    },
+                    bold: active,
+                    centered: true,
+                    clip_bounds: None,
+                });
+            }
+            hits.push(HitRegion { id: wid, rect });
+        };
+
+        let seg_w = 104.0 * s;
+        let seg_h = 28.0 * s;
+        let seg_x = body_x + body_w - seg_w - 12.0 * s;
+
+        // 1. 深浅外观
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "外观模式", "白天与黑夜调色板即时切换");
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetToggleScheme,
+            Rect::new(seg_x, y + 8.0 * s, seg_w, seg_h),
+            "黑夜",
+            "白天",
+            anim.color_scheme == ColorScheme::Light,
+        );
+        y += row_h + row_gap;
+
+        // 2. 玻璃主题
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "玻璃风格", "原生清透光学 / 糖果极光质感");
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetToggleTheme,
+            Rect::new(seg_x, y + 8.0 * s, seg_w, seg_h),
+            "原生",
+            "糖果",
+            anim.theme == GlassTheme::Candy,
+        );
+        y += row_h + row_gap;
+
+        // 3. 切换波浪动效
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "切换波浪动效", "切换主题/日夜时触发全屏玻璃波浪");
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetToggleWave,
+            Rect::new(seg_x, y + 8.0 * s, seg_w, seg_h),
+            "关闭",
+            "开启",
+            cfg.wave_transition,
+        );
+        y += row_h + row_gap;
+
+        // 4. 预选自动预览 + 时长 pill
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "预选自动预览", "停留卡片自动试播，划过不乱播");
+        let dur_w = 56.0 * s;
+        let prev_seg_w = 90.0 * s;
+        let dur_r = Rect::new(body_x + body_w - dur_w - 12.0 * s, y + 8.0 * s, dur_w, seg_h);
+        let mut dur_p = GlassPanel::capsule(dur_r, seg_h * 0.5);
+        dur_p.layer = UiLayer::Overlay;
+        dur_p.opacity = alpha;
+        dur_p.hover = anim.hover_val(WidgetId::SetCyclePreviewDur);
+        dur_p.press = anim.press_val(WidgetId::SetCyclePreviewDur);
+        dur_p.shadow = 0.25;
+        dur_p.tint_rgba = pal.button;
+        panels.push(dur_p);
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: format!("{}秒", cfg.preview_duration_secs),
+            x: dur_r.x,
+            y: dur_r.y + 6.0 * s,
+            max_w: dur_r.w,
+            max_h: dur_r.h,
+            font_size: 11.5 * s,
+            line_height: 15.0 * s,
+            color: [tp[0], tp[1], tp[2], (245.0 * alpha) as u8],
+            bold: true,
+            centered: true,
+            clip_bounds: None,
+        });
+        hits.push(HitRegion {
+            id: WidgetId::SetCyclePreviewDur,
+            rect: dur_r,
+        });
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetTogglePreview,
+            Rect::new(dur_r.x - prev_seg_w - 8.0 * s, y + 8.0 * s, prev_seg_w, seg_h),
+            "关",
+            "开",
+            cfg.preview_enabled,
+        );
+        y += row_h + row_gap;
+
+        // 5. 自动续播进度
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "断点续播", "再次打开视频时自动跳到上次进度");
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetToggleResume,
+            Rect::new(seg_x, y + 8.0 * s, seg_w, seg_h),
+            "关闭",
+            "开启",
+            cfg.resume_playback,
+        );
+        y += row_h + row_gap;
+
+        // 6. 记住上次音量
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "记住音量", "重启播放器后保持上次调整的音量");
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetToggleRememberVol,
+            Rect::new(seg_x, y + 8.0 * s, seg_w, seg_h),
+            "关闭",
+            "开启",
+            cfg.remember_volume,
+        );
+        y += row_h + row_gap;
+
+        // 7. 默认首页视图
+        push_row_bg(&mut *panels, y);
+        push_row_label(&mut *labels, y, "默认首页视图", "启动时打开效率网格或唱片氛围");
+        push_seg_switch(
+            &mut *panels,
+            &mut *labels,
+            &mut *hits,
+            WidgetId::SetToggleDefaultHome,
+            Rect::new(seg_x, y + 8.0 * s, seg_w, seg_h),
+            "效率",
+            "唱片",
+            cfg.default_home_style == "vinyl",
+        );
+    } else {
+        // About Page: Player info & Open Source Credits
+        let hero_h = 84.0 * s;
+        let mut about_hero = GlassPanel::capsule(Rect::new(body_x, y, body_w, hero_h), 18.0 * s);
+        about_hero.layer = UiLayer::Overlay;
+        about_hero.opacity = alpha;
+        about_hero.blur_mix = 0.88;
+        about_hero.glow = pal.accent_glow;
+        about_hero.tint_rgba = pal.accent_pill;
+        panels.push(about_hero);
+
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: format!("LiquidPlayer v{}", env!("CARGO_PKG_VERSION")),
+            x: body_x + 18.0 * s,
+            y: y + 16.0 * s,
+            max_w: body_w - 36.0 * s,
+            max_h: 26.0 * s,
+            font_size: 17.5 * s,
+            line_height: 23.0 * s,
+            color: [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8],
+            bold: true,
+            centered: false,
+            clip_bounds: None,
+        });
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: "Vulkan 零拷贝硬解引擎 · RK4 物理弹簧 · 纯 Rust 原生液态玻璃播放器".to_string(),
+            x: body_x + 18.0 * s,
+            y: y + 46.0 * s,
+            max_w: body_w - 36.0 * s,
+            max_h: 20.0 * s,
+            font_size: 12.0 * s,
+            line_height: 17.0 * s,
+            color: [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (225.0 * alpha) as u8],
+            bold: false,
+            centered: false,
+            clip_bounds: None,
+        });
+
+        y += hero_h + 14.0 * s;
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: "开源组件与许可证声明".to_string(),
+            x: body_x + 4.0 * s,
+            y,
+            max_w: body_w - 8.0 * s,
+            max_h: 20.0 * s,
+            font_size: 12.5 * s,
+            line_height: 17.0 * s,
+            color: [ts[0], ts[1], ts[2], (240.0 * alpha) as u8],
+            bold: true,
+            centered: false,
+            clip_bounds: None,
+        });
+        y += 26.0 * s;
+
+        let credits = [
+            ("mpv / libmpv & FFmpeg", "LGPL-2.1 / GPL · 音视频硬解、色彩与字幕渲染核心"),
+            ("bilalgursen / liquid-glass", "MIT · 液态玻璃折射、色散、Fresnel 光学与波浪时序"),
+            ("Jakub Antalik (Distortion Waves)", "MIT · 主题切换波前折射扭曲着色器算法"),
+            ("Noman Ijaz (glimm)", "MIT · 波浪渐变光带与自适应扩散着色器"),
+            ("wgpu / winit / glyphon", "MIT / Apache-2.0 · 跨平台 GPU 合成与文字排版"),
+        ];
+
+        let item_h = 46.0 * s;
+        for (name, desc) in credits {
+            let mut cp = GlassPanel::capsule(Rect::new(body_x, y, body_w, item_h), 14.0 * s);
+            cp.layer = UiLayer::Overlay;
+            cp.opacity = alpha * 0.92;
+            cp.blur_mix = 0.85;
+            cp.shadow = 0.15;
+            cp.tint_rgba = pal.button;
+            panels.push(cp);
+
+            labels.push(TextLabel {
+                layer: UiLayer::Overlay,
+                text: name.to_string(),
+                x: body_x + 14.0 * s,
+                y: y + 7.0 * s,
+                max_w: body_w - 28.0 * s,
+                max_h: 18.0 * s,
+                font_size: 12.5 * s,
+                line_height: 17.0 * s,
+                color: [tp[0], tp[1], tp[2], (255.0 * alpha) as u8],
+                bold: true,
+                centered: false,
+                clip_bounds: None,
+            });
+            labels.push(TextLabel {
+                layer: UiLayer::Overlay,
+                text: desc.to_string(),
+                x: body_x + 14.0 * s,
+                y: y + 25.0 * s,
+                max_w: body_w - 28.0 * s,
+                max_h: 16.0 * s,
+                font_size: 10.5 * s,
+                line_height: 14.0 * s,
+                color: [ts[0], ts[1], ts[2], (220.0 * alpha) as u8],
+                bold: false,
+                centered: false,
+                clip_bounds: None,
+            });
+            y += item_h + 7.0 * s;
+        }
     }
 }
 

@@ -50,12 +50,12 @@ fn vs_glass(@builtin(vertex_index) vid: u32, inst: GlassPanel) -> VsOut {
 
     let hover = inst.interaction.x;
     let press = inst.interaction.y;
-    var scale_xy = vec2<f32>(1.0 - press * 0.045 + hover * 0.012);
+    var scale_xy = vec2<f32>(1.0 + hover * 0.012 + press * 0.022);
     if (u_glob.theme_mode < 0.5) {
         // bilalgursen/liquid-glass asynchronous X/Y jelly spring scaling on hover/press
         scale_xy = vec2<f32>(
-            1.0 + hover * 0.022 - press * 0.032,
-            1.0 + hover * 0.015 - press * 0.028
+            1.0 + hover * 0.020 + press * 0.024,
+            1.0 + hover * 0.014 + press * 0.018
         );
     }
 
@@ -228,6 +228,17 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
         let outer = length(p) - 0.44;
         let cut = length(p - vec2<f32>(0.20, -0.16)) - 0.36;
         d = max(outer, -cut);
+    } else if (icon_id == 18) {
+        // Settings gear: compact hub ring + 8 pronounced teeth
+        let r = length(p);
+        let ring = abs(r - 0.24) - 0.075;
+        var teeth = 1e5;
+        for (var i = 0u; i < 8u; i = i + 1u) {
+            let a = f32(i) * 0.78539816;
+            let dir_t = vec2<f32>(cos(a), sin(a));
+            teeth = min(teeth, sd_segment(p, dir_t * 0.28, dir_t * 0.48) - 0.070);
+        }
+        d = min(ring, teeth);
     }
     return d;
 }
@@ -307,7 +318,9 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let bend_px = -dir * refract_px * pow(edge, 1.6);
         let disp = 0.28 + press * 0.22;
         let split = disp * 0.35;
-        let lod = clamp(mix(0.35, 2.2, pow(edge, 1.3)), 0.0, 4.0);
+        let heavy = smoothstep(0.45, 0.95, blur_mix);
+        let base_lod = mix(0.35, 3.3, heavy);
+        let lod = clamp(mix(base_lod, max(base_lod + 0.5, 2.2), pow(edge, 1.3)), 0.0, 4.0);
 
         let base_px = center + magnified;
         let uv_r = clamp((base_px + bend_px * (1.0 + split)) * inv_scr, vec2<f32>(0.002), vec2<f32>(0.998));
@@ -319,6 +332,18 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             textureSampleLevel(scene_tex, linear_sampler, uv_g, lod).g,
             textureSampleLevel(scene_tex, linear_sampler, uv_b, lod).b
         );
+        if (heavy > 0.01) {
+            let blur_lod = min(lod + 0.6, 4.0);
+            let off = 10.0 * dpi * inv_scr;
+            let avg_blur = (
+                textureSampleLevel(scene_tex, linear_sampler, uv_g, blur_lod).rgb
+                + textureSampleLevel(scene_tex, linear_sampler, clamp(uv_g + vec2<f32>(off.x, 0.0), vec2<f32>(0.002), vec2<f32>(0.998)), blur_lod).rgb
+                + textureSampleLevel(scene_tex, linear_sampler, clamp(uv_g - vec2<f32>(off.x, 0.0), vec2<f32>(0.002), vec2<f32>(0.998)), blur_lod).rgb
+                + textureSampleLevel(scene_tex, linear_sampler, clamp(uv_g + vec2<f32>(0.0, off.y), vec2<f32>(0.002), vec2<f32>(0.998)), blur_lod).rgb
+                + textureSampleLevel(scene_tex, linear_sampler, clamp(uv_g - vec2<f32>(0.0, off.y), vec2<f32>(0.002), vec2<f32>(0.998)), blur_lod).rgb
+            ) * 0.2;
+            glass_rgb = mix(glass_rgb, avg_blur, heavy * 0.55);
+        }
 
         // Vibrancy: bilal saturation 1.5
         let luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));

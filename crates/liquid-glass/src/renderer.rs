@@ -166,6 +166,7 @@ pub enum IconId {
     Subtitle = 15,
     Sun = 16,
     Moon = 17,
+    Settings = 18,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -346,6 +347,7 @@ pub struct LiquidRenderer {
     swash_cache: SwashCache,
     glyphon_viewport: Viewport,
     text_atlas: TextAtlas,
+    overlay_text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     overlay_text_renderer: TextRenderer,
     text_pool: Vec<TextBuffer>,
@@ -705,10 +707,15 @@ impl LiquidRenderer {
         let glyphon_cache = GlyphonCache::new(device);
         let glyphon_viewport = Viewport::new(device, &glyphon_cache);
         let mut text_atlas = TextAtlas::new(device, queue, &glyphon_cache, target_format);
+        let mut overlay_text_atlas = TextAtlas::new(device, queue, &glyphon_cache, target_format);
         let text_renderer =
             TextRenderer::new(&mut text_atlas, device, MultisampleState::default(), None);
-        let overlay_text_renderer =
-            TextRenderer::new(&mut text_atlas, device, MultisampleState::default(), None);
+        let overlay_text_renderer = TextRenderer::new(
+            &mut overlay_text_atlas,
+            device,
+            MultisampleState::default(),
+            None,
+        );
 
         Self {
             linear_sampler,
@@ -746,6 +753,7 @@ impl LiquidRenderer {
             swash_cache,
             glyphon_viewport,
             text_atlas,
+            overlay_text_atlas,
             text_renderer,
             overlay_text_renderer,
             text_pool: Vec::new(),
@@ -1105,7 +1113,7 @@ impl LiquidRenderer {
                 Self::prepare_text_layer(
                     &mut self.font_system,
                     &mut self.swash_cache,
-                    &mut self.text_atlas,
+                    &mut self.overlay_text_atlas,
                     &self.glyphon_viewport,
                     &mut self.overlay_text_renderer,
                     &mut self.overlay_text_pool,
@@ -1188,9 +1196,6 @@ impl LiquidRenderer {
                 rpass.draw(0..3, 0..1);
 
                 if card_count > 0 {
-                    if clip_y > 0 {
-                        rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
-                    }
                     rpass.set_pipeline(&self.card_pipeline);
                     for (i, card) in scene.cards[..card_count].iter().enumerate() {
                         let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
@@ -1200,9 +1205,6 @@ impl LiquidRenderer {
                             .unwrap_or(&self.fallback_cover_bg);
                         rpass.set_bind_group(0, bg, &[dyn_offset]);
                         rpass.draw(0..6, 0..1);
-                    }
-                    if clip_y > 0 {
-                        rpass.set_scissor_rect(0, 0, sw_w, sw_h);
                     }
                 }
             }
@@ -1259,10 +1261,24 @@ impl LiquidRenderer {
                     multiview_mask: None,
                 });
 
-                // Draw crisp background scene
-                rpass.set_pipeline(&self.passthrough_pipeline);
-                rpass.set_bind_group(0, &self.passthrough_bg, &[]);
-                rpass.draw(0..3, 0..1);
+                // Draw crisp background scene below top bar, and clean ambient above clip_y
+                if clip_y > 0 {
+                    rpass.set_scissor_rect(0, 0, sw_w, clip_y);
+                    rpass.set_pipeline(&self.ambient_pipeline);
+                    rpass.set_bind_group(0, active_amb_bg, &[]);
+                    rpass.draw(0..3, 0..1);
+
+                    rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
+                    rpass.set_pipeline(&self.passthrough_pipeline);
+                    rpass.set_bind_group(0, &self.passthrough_bg, &[]);
+                    rpass.draw(0..3, 0..1);
+
+                    rpass.set_scissor_rect(0, 0, sw_w, sw_h);
+                } else {
+                    rpass.set_pipeline(&self.passthrough_pipeline);
+                    rpass.set_bind_group(0, &self.passthrough_bg, &[]);
+                    rpass.draw(0..3, 0..1);
+                }
 
                 // Layer 0 (Content): Scissored below top bar, drawn BEFORE Overlay glass so Overlay cleanly occludes it
                 if content_panel_count > 0 || !content_labels.is_empty() {
@@ -1299,7 +1315,7 @@ impl LiquidRenderer {
                 }
                 if !overlay_labels.is_empty() {
                     let _ = self.overlay_text_renderer.render(
-                        &self.text_atlas,
+                        &self.overlay_text_atlas,
                         &self.glyphon_viewport,
                         &mut rpass,
                     );
@@ -1365,6 +1381,7 @@ impl LiquidRenderer {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         if self.frame_counter % 60 == 0 {
             self.text_atlas.trim();
+            self.overlay_text_atlas.trim();
         }
         let _ = &self.fallback_cover_tex;
         Ok(())

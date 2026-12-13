@@ -1,6 +1,7 @@
 //! Main `winit` ApplicationHandler driving the 120Hz Vulkan Liquid Glass compositor,
 //! RK4 spring animations, frameless window gestures, CoverFlow 3D vinyl carousel, and `libmpv` playback.
 
+use crate::config::AppConfig;
 use crate::library::{is_subtitle_file, is_video_file, MediaLibrary};
 use crate::ui::{
     build_ui_frame, fmt_time, AppPage, BuiltUi, HomeStyle, UiAnimator, WidgetId,
@@ -13,6 +14,7 @@ use liquid_glass::{
 use mpv_bridge::d3d11_interop::SharedPixelFormat;
 use mpv_bridge::{align_up, MpvEngine};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use wgpu::TextureFormat;
@@ -122,8 +124,10 @@ pub struct LiquidPlayerApp {
     last_click_instant: Option<Instant>,
     last_progress_save: Instant,
 
+    config: AppConfig,
     library: MediaLibrary,
     anim: UiAnimator,
+    dialog_open: Arc<AtomicBool>,
     active_play_idx: Option<usize>,
     eof_handled: bool,
     last_uploaded_gen: u64,
@@ -150,11 +154,48 @@ impl LiquidPlayerApp {
         startup_file: Option<PathBuf>,
         smoke_exit_after_ms: Option<u64>,
         demo_sweep: Option<String>,
+        demo_settings: Option<String>,
         event_proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
         let now = Instant::now();
+        let config = AppConfig::load();
         let library = MediaLibrary::load_or_init();
         let mut anim = UiAnimator::new();
+        anim.theme = config.glass_theme();
+        anim.theme_morph.value = match anim.theme {
+            GlassTheme::LiquidNative => 0.0,
+            GlassTheme::Candy => 1.0,
+        };
+        anim.theme_morph.target = anim.theme_morph.value;
+        anim.color_scheme = config.scheme();
+        anim.scheme_morph.value = match anim.color_scheme {
+            ColorScheme::Dark => 0.0,
+            ColorScheme::Light => 1.0,
+        };
+        anim.scheme_morph.target = anim.scheme_morph.value;
+        let home_style = if config.default_home_style == "vinyl" {
+            HomeStyle::VinylFlow
+        } else {
+            HomeStyle::Efficiency
+        };
+        anim.home_style = home_style;
+        anim.mode_switch.value = if home_style == HomeStyle::VinylFlow {
+            1.0
+        } else {
+            0.0
+        };
+        anim.mode_switch.target = anim.mode_switch.value;
+
+        if let Some(ref tab) = demo_settings {
+            anim.settings_open = true;
+            anim.settings_reveal.value = 1.0;
+            anim.settings_reveal.target = 1.0;
+            let tab_idx = if tab.eq_ignore_ascii_case("about") { 1 } else { 0 };
+            anim.settings_tab = tab_idx;
+            anim.settings_tab_morph.value = tab_idx as f32;
+            anim.settings_tab_morph.target = tab_idx as f32;
+        }
+
         if let Some(first) = library.items.first() {
             anim.ambient_primary =
                 liquid_glass::SpringColor::new(first.primary_rgb, liquid_glass::SpringConfig::AMBIENT);
@@ -175,8 +216,10 @@ impl LiquidPlayerApp {
             last_input_instant: now,
             last_click_instant: None,
             last_progress_save: now,
+            config,
             library,
             anim,
+            dialog_open: Arc::new(AtomicBool::new(false)),
             active_play_idx: None,
             eof_handled: false,
             last_uploaded_gen: 0,
@@ -280,7 +323,7 @@ impl LiquidPlayerApp {
         self.live_video_colors = Some((item.primary_rgb, item.secondary_rgb));
 
         if let Some(ref mpv) = self.mpv {
-            let resume = if item.resume_sec > 2.0 {
+            let resume = if self.config.resume_playback && item.resume_sec > 2.0 {
                 Some(item.resume_sec)
             } else {
                 None
@@ -313,45 +356,53 @@ impl LiquidPlayerApp {
     }
 
     fn trigger_open_file_dialog(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .set_title("选择视频或字幕文件")
-            .add_filter(
-                "所有支持视频",
-                crate::library::VIDEO_EXTENSIONS,
-            )
-            .add_filter("外挂字幕", crate::library::SUBTITLE_EXTENSIONS)
-            .pick_files();
-
-        if let Some(files) = picked {
-            let mut first_vid_idx = None;
-            for f in files {
-                if is_subtitle_file(&f) {
-                    if let Some(ref mpv) = self.mpv {
-                        let _ = mpv.add_external_subtitle(&f);
-                    }
-                } else {
-                    let idx = self.library.add_or_touch_path(&f);
-                    if first_vid_idx.is_none() {
-                        first_vid_idx = Some(idx);
+        if self
+            .dialog_open
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let proxy = self.event_proxy.clone();
+        let flag = Arc::clone(&self.dialog_open);
+        let _ = std::thread::Builder::new()
+            .name("file-dialog".into())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("选择视频或字幕文件")
+                    .add_filter("所有支持视频", crate::library::VIDEO_EXTENSIONS)
+                    .add_filter("外挂字幕", crate::library::SUBTITLE_EXTENSIONS)
+                    .pick_files();
+                flag.store(false, Ordering::SeqCst);
+                if let Some(files) = picked {
+                    if !files.is_empty() {
+                        let _ = proxy.send_event(UserEvent::FilesPicked(files));
                     }
                 }
-            }
-            if let Some(idx) = first_vid_idx {
-                self.play_library_index(idx);
-            }
-        }
+            });
     }
 
     fn trigger_open_folder_dialog(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new().set_title("导入视频文件夹").pick_folder() {
-            if let Some(idx) = self.library.add_folder_shallow(&folder) {
-                self.anim.select_carousel(idx, self.library.items.len());
-                self.anim
-                    .show_toast(format!("已导入文件夹，共 {} 部", self.library.items.len()));
-            } else {
-                self.anim.show_toast("该目录未找到视频文件");
-            }
+        if self
+            .dialog_open
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
         }
+        let proxy = self.event_proxy.clone();
+        let flag = Arc::clone(&self.dialog_open);
+        let _ = std::thread::Builder::new()
+            .name("folder-dialog".into())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("导入视频文件夹")
+                    .pick_folder();
+                flag.store(false, Ordering::SeqCst);
+                if let Some(folder) = picked {
+                    let _ = proxy.send_event(UserEvent::FolderPicked(folder));
+                }
+            });
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -365,6 +416,7 @@ impl LiquidPlayerApp {
         } else {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
         }
+        crate::window_fx::apply_window_rounding(win, 16.0);
         self.last_input_instant = Instant::now();
     }
 
@@ -413,6 +465,43 @@ impl LiquidPlayerApp {
         }
     }
 
+    fn apply_scheme_toggle(&mut self, origin_wid: WidgetId) {
+        if self.config.wave_transition {
+            self.start_theme_sweep(SweepKind::ColorScheme, origin_wid);
+        } else {
+            let next = self.anim.toggle_color_scheme();
+            self.config.set_scheme(next);
+            self.config.save();
+            self.anim.show_toast(match next {
+                ColorScheme::Dark => "已切换：黑夜模式",
+                ColorScheme::Light => "已切换：白天模式",
+            });
+        }
+    }
+
+    fn apply_theme_toggle(&mut self, origin_wid: WidgetId) {
+        if self.config.wave_transition {
+            self.start_theme_sweep(SweepKind::GlassTheme, origin_wid);
+        } else {
+            let next = self.anim.toggle_theme();
+            self.config.set_glass_theme(next);
+            self.config.save();
+            self.anim.show_toast(match next {
+                GlassTheme::LiquidNative => "已切换：原生液态玻璃",
+                GlassTheme::Candy => "已切换：糖果液态主题",
+            });
+        }
+    }
+
+    fn persist_volume_if_needed(&mut self) {
+        if self.config.remember_volume {
+            if let Some(ref mpv) = self.mpv {
+                self.config.saved_volume = mpv.state_snapshot().volume;
+                self.config.save();
+            }
+        }
+    }
+
     fn handle_widget_click(&mut self, id: WidgetId, event_loop: &ActiveEventLoop) {
         self.anim.pulse_press(id);
         match id {
@@ -423,10 +512,87 @@ impl LiquidPlayerApp {
                 self.anim.set_home_style(HomeStyle::VinylFlow);
             }
             WidgetId::TopSchemeToggle => {
-                self.start_theme_sweep(SweepKind::ColorScheme, WidgetId::TopSchemeToggle);
+                self.apply_scheme_toggle(WidgetId::TopSchemeToggle);
             }
             WidgetId::TopThemeToggle => {
-                self.start_theme_sweep(SweepKind::GlassTheme, WidgetId::TopThemeToggle);
+                self.apply_theme_toggle(WidgetId::TopThemeToggle);
+            }
+            WidgetId::TopSettingsToggle => {
+                self.anim.set_settings_open(!self.anim.settings_open);
+            }
+            WidgetId::SettingsBackdrop | WidgetId::SettingsClose => {
+                self.anim.set_settings_open(false);
+            }
+            WidgetId::SettingsCardBody => {}
+            WidgetId::SettingsTabGeneral => {
+                self.anim.set_settings_tab(0);
+            }
+            WidgetId::SettingsTabAbout => {
+                self.anim.set_settings_tab(1);
+            }
+            WidgetId::SetToggleScheme => {
+                self.apply_scheme_toggle(WidgetId::SetToggleScheme);
+            }
+            WidgetId::SetToggleTheme => {
+                self.apply_theme_toggle(WidgetId::SetToggleTheme);
+            }
+            WidgetId::SetToggleWave => {
+                self.config.wave_transition = !self.config.wave_transition;
+                self.config.save();
+                self.anim.show_toast(if self.config.wave_transition {
+                    "已开启切换波浪动效"
+                } else {
+                    "已关闭切换波浪动效"
+                });
+            }
+            WidgetId::SetTogglePreview => {
+                self.config.preview_enabled = !self.config.preview_enabled;
+                self.config.save();
+                self.anim.show_toast(if self.config.preview_enabled {
+                    "已开启预选自动预览"
+                } else {
+                    "已关闭预选自动预览"
+                });
+            }
+            WidgetId::SetCyclePreviewDur => {
+                let sec = self.config.cycle_preview_duration();
+                self.config.save();
+                self.anim.show_toast(format!("预览时长：{sec} 秒"));
+            }
+            WidgetId::SetToggleResume => {
+                self.config.resume_playback = !self.config.resume_playback;
+                self.config.save();
+                self.anim.show_toast(if self.config.resume_playback {
+                    "已开启断点续播"
+                } else {
+                    "已关闭断点续播"
+                });
+            }
+            WidgetId::SetToggleRememberVol => {
+                self.config.remember_volume = !self.config.remember_volume;
+                if self.config.remember_volume {
+                    if let Some(ref mpv) = self.mpv {
+                        self.config.saved_volume = mpv.state_snapshot().volume;
+                    }
+                }
+                self.config.save();
+                self.anim.show_toast(if self.config.remember_volume {
+                    "已开启记住音量"
+                } else {
+                    "已关闭记住音量"
+                });
+            }
+            WidgetId::SetToggleDefaultHome => {
+                if self.config.default_home_style == "vinyl" {
+                    self.config.default_home_style = "efficiency".to_string();
+                    self.anim.set_home_style(HomeStyle::Efficiency);
+                    self.anim.show_toast("默认视图：效率网格");
+                } else {
+                    self.config.default_home_style = "vinyl".to_string();
+                    self.anim.set_home_style(HomeStyle::VinylFlow);
+                    self.anim.show_toast("默认视图：唱片氛围");
+                }
+                self.config.save();
             }
             WidgetId::TopBackHome => {
                 self.save_current_progress();
@@ -467,10 +633,12 @@ impl LiquidPlayerApp {
                     } else {
                         w.set_maximized(!w.is_maximized());
                     }
+                    crate::window_fx::apply_window_rounding(w, 16.0);
                 }
             }
             WidgetId::WinClose => {
                 self.save_current_progress();
+                self.persist_volume_if_needed();
                 self.library.save();
                 event_loop.exit();
             }
@@ -678,6 +846,39 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     w.request_redraw();
                 }
             }
+            UserEvent::FilesPicked(files) => {
+                let mut first_vid_idx = None;
+                for f in files {
+                    if is_subtitle_file(&f) {
+                        if let Some(ref mpv) = self.mpv {
+                            let _ = mpv.add_external_subtitle(&f);
+                            self.anim.show_toast("已挂载外挂字幕");
+                        }
+                    } else {
+                        let idx = self.library.add_or_touch_path(&f);
+                        if first_vid_idx.is_none() {
+                            first_vid_idx = Some(idx);
+                        }
+                    }
+                }
+                if let Some(idx) = first_vid_idx {
+                    self.play_library_index(idx);
+                } else if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+            UserEvent::FolderPicked(folder) => {
+                if let Some(idx) = self.library.add_folder_shallow(&folder) {
+                    self.anim.select_carousel(idx, self.library.items.len());
+                    self.anim
+                        .show_toast(format!("已导入文件夹，共 {} 部", self.library.items.len()));
+                } else {
+                    self.anim.show_toast("该目录未找到视频文件");
+                }
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
         }
     }
 
@@ -736,6 +937,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
         self.anim.show_toast(toast_msg);
 
+        if self.config.remember_volume {
+            if let Some(ref m) = mpv {
+                m.set_volume(self.config.saved_volume);
+            }
+        }
+        crate::window_fx::apply_window_rounding(&window, 16.0);
+        window.request_redraw();
+
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
@@ -757,6 +966,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         match event {
             WindowEvent::CloseRequested => {
                 self.save_current_progress();
+                self.persist_volume_if_needed();
                 self.library.save();
                 event_loop.exit();
             }
@@ -772,6 +982,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     self.sync_zero_copy_ring(new_size.width, new_size.height);
                 }
                 if let Some(ref w) = self.window {
+                    crate::window_fx::apply_window_rounding(w, 16.0);
                     w.request_redraw();
                 }
             }
@@ -895,6 +1106,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         self.last_click_instant = None;
                         if let Some(ref w) = self.window {
                             w.set_maximized(!w.is_maximized());
+                            crate::window_fx::apply_window_rounding(w, 16.0);
                         }
                     } else {
                         self.last_click_instant = Some(now);
@@ -931,6 +1143,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
                 if self.anim.dragging_volume {
                     self.anim.dragging_volume = false;
+                    self.persist_volume_if_needed();
                 }
 
                 let was_carousel_drag =
@@ -1004,6 +1217,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     let cur_v = mpv.state_snapshot().volume;
                     let next_v = (cur_v + (steps as f64) * 5.0).clamp(0.0, 130.0);
                     mpv.set_volume(next_v);
+                    if self.config.remember_volume {
+                        self.config.saved_volume = next_v;
+                    }
                     self.anim.show_toast(format!("音量 {:.0}%", next_v));
                 }
 
@@ -1054,10 +1270,13 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         if let Some(ref w) = self.window {
                             if w.fullscreen().is_some() {
                                 w.set_fullscreen(None);
+                                crate::window_fx::apply_window_rounding(w, 16.0);
                                 return;
                             }
                         }
-                        if self.anim.drawer_open {
+                        if self.anim.settings_open {
+                            self.anim.set_settings_open(false);
+                        } else if self.anim.drawer_open {
                             self.anim.drawer_open = false;
                             self.anim.drawer_reveal.set_target(0.0);
                         } else if self.anim.page == AppPage::Playing {
@@ -1119,6 +1338,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         if let Some(ref mpv) = self.mpv {
                             let v = (mpv.state_snapshot().volume + 5.0).clamp(0.0, 130.0);
                             mpv.set_volume(v);
+                            if self.config.remember_volume {
+                                self.config.saved_volume = v;
+                            }
                             self.anim.show_toast(format!("音量 {:.0}%", v));
                         }
                     }
@@ -1126,6 +1348,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         if let Some(ref mpv) = self.mpv {
                             let v = (mpv.state_snapshot().volume - 5.0).clamp(0.0, 130.0);
                             mpv.set_volume(v);
+                            if self.config.remember_volume {
+                                self.config.saved_volume = v;
+                            }
                             self.anim.show_toast(format!("音量 {:.0}%", v));
                         }
                     }
@@ -1274,6 +1499,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                             sw.swapped = true;
                             if sw.target_scheme.is_some() {
                                 let next = self.anim.toggle_color_scheme();
+                                self.config.set_scheme(next);
+                                self.config.save();
                                 self.anim.show_toast(match next {
                                     ColorScheme::Dark => "已切换：黑夜模式",
                                     ColorScheme::Light => "已切换：白天模式",
@@ -1281,6 +1508,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                             }
                             if sw.target_theme.is_some() {
                                 let next = self.anim.toggle_theme();
+                                self.config.set_glass_theme(next);
+                                self.config.save();
                                 self.anim.show_toast(match next {
                                     GlassTheme::LiquidNative => "已切换：原生液态玻璃",
                                     GlassTheme::Candy => "已切换：糖果液态主题",
@@ -1315,6 +1544,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     is_fs,
                     gpu.backend_label,
                     &mut self.anim,
+                    &self.config,
                     &self.library.items,
                     &playback,
                     self.active_play_idx,

@@ -1,8 +1,10 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod app;
+mod config;
 mod library;
 mod ui;
+mod window_fx;
 
 use app::LiquidPlayerApp;
 use directories::ProjectDirs;
@@ -11,9 +13,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use winit::event_loop::EventLoop;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum UserEvent {
     VideoFrameReady,
+    FilesPicked(Vec<PathBuf>),
+    FolderPicked(PathBuf),
 }
 
 fn init_logging() {
@@ -49,10 +53,11 @@ fn init_logging() {
     log::info!("LiquidPlayer starting up (log file: {})", log_path.display());
 }
 
-fn parse_cli_args() -> (Option<PathBuf>, Option<u64>, Option<String>) {
+fn parse_cli_args() -> (Option<PathBuf>, Option<u64>, Option<String>, Option<String>) {
     let mut startup_file: Option<PathBuf> = None;
     let mut smoke_ms: Option<u64> = None;
     let mut demo_sweep: Option<String> = None;
+    let mut demo_settings: Option<String> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -64,6 +69,10 @@ fn parse_cli_args() -> (Option<PathBuf>, Option<u64>, Option<String>) {
             if let Some(v) = args.next() {
                 demo_sweep = Some(v);
             }
+        } else if arg == "--demo-settings" {
+            if let Some(v) = args.next() {
+                demo_settings = Some(v);
+            }
         } else if !arg.starts_with("--") && startup_file.is_none() {
             let p = PathBuf::from(&arg);
             if p.exists() {
@@ -71,12 +80,12 @@ fn parse_cli_args() -> (Option<PathBuf>, Option<u64>, Option<String>) {
             }
         }
     }
-    (startup_file, smoke_ms, demo_sweep)
+    (startup_file, smoke_ms, demo_sweep, demo_settings)
 }
 
 fn main() {
     init_logging();
-    let (startup_file, smoke_ms, demo_sweep) = parse_cli_args();
+    let (startup_file, smoke_ms, demo_sweep, demo_settings) = parse_cli_args();
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
@@ -87,7 +96,7 @@ fn main() {
     };
 
     let proxy = event_loop.create_proxy();
-    let mut app = LiquidPlayerApp::new(startup_file, smoke_ms, demo_sweep, proxy);
+    let mut app = LiquidPlayerApp::new(startup_file, smoke_ms, demo_sweep, demo_settings, proxy);
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("EventLoop exited with error: {e}");
     }
