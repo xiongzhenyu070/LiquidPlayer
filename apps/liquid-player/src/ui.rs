@@ -5,7 +5,7 @@
 //! - Mode C: Playback view with floating refracting Liquid Glass control capsule & slide-over playlist drawer
 
 use crate::config::AppConfig;
-use crate::library::MediaItem;
+use crate::library::{MediaItem, MediaKind};
 use liquid_glass::{
     compute_aspect_fit, ColorScheme, CoverCard, GlassPanel, GlassTheme, IconId, Rect, Spring,
     SpringColor, SpringConfig, TextLabel, UiLayer,
@@ -95,6 +95,9 @@ pub struct UiAnimator {
     pub settings_reveal: Spring,  // 0.0 = closed, 1.0 = open
     pub settings_tab: usize,      // 0 = General, 1 = About
     pub settings_tab_morph: Spring,
+    pub vinyl_spin_vel: Spring,   // Angular velocity (rad/s) for spring spin-up/spin-down
+    pub vinyl_spin_angle: f32,    // Accumulated turntable rotation angle (rad)
+    pub audio_cover_morph: Spring,// 0.0 -> 1.0 cover transition on track switch
     pub carousel_pos: Spring,     // Continuous selected album index in 3D VinylFlow
     pub selected_idx: usize,
     pub grid_scroll: Spring,
@@ -132,6 +135,9 @@ impl UiAnimator {
             settings_reveal: Spring::new(0.0, SpringConfig::BOUNCY),
             settings_tab: 0,
             settings_tab_morph: Spring::new(0.0, SpringConfig::BOUNCY),
+            vinyl_spin_vel: Spring::new(0.0, SpringConfig { stiffness: 26.0, damping: 9.5 }),
+            vinyl_spin_angle: 0.0,
+            audio_cover_morph: Spring::new(1.0, SpringConfig::FLUID),
             carousel_pos: Spring::new(0.0, SpringConfig::CAROUSEL),
             selected_idx: 0,
             grid_scroll: Spring::new(0.0, SpringConfig::FLUID),
@@ -270,6 +276,20 @@ impl UiAnimator {
         }
         if !self.settings_tab_morph.is_settled(1e-3) {
             self.settings_tab_morph.step(dt);
+            animating = true;
+        }
+        if !self.vinyl_spin_vel.is_settled(1e-3) {
+            self.vinyl_spin_vel.step(dt);
+            animating = true;
+        }
+        if self.vinyl_spin_vel.value.abs() > 0.005 {
+            self.vinyl_spin_angle =
+                (self.vinyl_spin_angle + self.vinyl_spin_vel.value.max(0.0) * dt)
+                    % std::f32::consts::TAU;
+            animating = true;
+        }
+        if !self.audio_cover_morph.is_settled(1e-3) {
+            self.audio_cover_morph.step(dt);
             animating = true;
         }
         if !self.carousel_pos.is_settled(1e-3) {
@@ -475,7 +495,6 @@ pub fn build_ui_frame(
     win_h: f32,
     dpi: f32,
     is_fullscreen: bool,
-    backend_label: &str,
     anim: &mut UiAnimator,
     cfg: &AppConfig,
     items: &[MediaItem],
@@ -516,8 +535,13 @@ pub fn build_ui_frame(
         10.0 * s
     };
 
+    let active_item = active_play_idx.and_then(|i| items.get(i));
+    let is_audio_only = anim.page == AppPage::Playing
+        && (active_item.map(|it| it.kind == MediaKind::Audio).unwrap_or(false)
+            || (!playback.has_video && playback.duration > 0.1));
+
     // =========================================================================
-    // 1. HOME VIEWS (Efficiency Grid <-> 3D CoverFlow Vinyl Stage)
+    // 1. HOME VIEWS OR AUDIO VINYL STAGE
     // =========================================================================
     if anim.page == AppPage::Home {
         let vinyl_mix = anim.mode_switch.value.clamp(0.0, 1.0);
@@ -553,6 +577,10 @@ pub fn build_ui_frame(
                 &mut hits,
             );
         }
+    } else if is_audio_only {
+        if let Some(item) = active_item {
+            build_audio_vinyl_stage(win_w, win_h, s, anim, item, &mut cards);
+        }
     }
 
     // =========================================================================
@@ -565,6 +593,7 @@ pub fn build_ui_frame(
             s,
             chrome_t,
             chrome_alpha,
+            is_audio_only,
             anim,
             playback,
             &mut panels,
@@ -641,11 +670,11 @@ pub fn build_ui_frame(
                 clip_bounds: None,
             });
 
-            // Subtle GPU backend badge pill
+            // Subtle refresh rate badge pill
             let badge_rect = Rect::new(
                 top_bar_rect.x + 132.0 * s,
                 top_bar_rect.y + 13.0 * s,
-                88.0 * s,
+                96.0 * s,
                 24.0 * s,
             );
             let mut badge = GlassPanel::capsule(badge_rect, 12.0 * s);
@@ -656,7 +685,7 @@ pub fn build_ui_frame(
             panels.push(badge);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
-                text: format!("{backend_label} · 120Hz"),
+                text: "液态玻璃 · 120Hz".to_string(),
                 x: badge_rect.x,
                 y: badge_rect.y + 4.0 * s,
                 max_w: badge_rect.w,
@@ -725,7 +754,14 @@ pub fn build_ui_frame(
             } else {
                 playback.media_title.as_str()
             };
-            let badge_str = playback.tech_badge();
+            let badge_str = if is_audio_only {
+                active_item
+                    .and_then(|it| it.path.extension())
+                    .map(|e| format!("音频 · {}", e.to_string_lossy().to_uppercase()))
+                    .unwrap_or_else(|| "纯音频".to_string())
+            } else {
+                playback.tech_badge()
+            };
             let badge_w = if badge_str.is_empty() {
                 0.0
             } else {
@@ -1182,7 +1218,7 @@ fn build_efficiency_home(
         if hero_rect.y + 67.0 * s > clip_top as f32 {
             labels.push(TextLabel {
                 layer: UiLayer::Content,
-                text: "支持全编码硬解 · 拖入任意视频/文件夹/外挂字幕即播 · 按 Tab 切换 3D 唱片氛围".to_string(),
+                text: "支持全格式硬解 · 拖入音视频/文件夹/外挂字幕即播 · 按 Tab 切换 3D 唱片氛围".to_string(),
                 x: hero_rect.x + 24.0 * s,
                 y: hero_rect.y + 45.0 * s,
                 max_w: content_w * 0.65,
@@ -1325,6 +1361,7 @@ fn build_efficiency_home(
             reflection_alpha: 0.0,
             hover_glow: hv,
             progress_ratio: item.progress_ratio(),
+            spin_angle: 0.0,
         });
 
         let text_top = rect.y + thumb_pad + th + 8.0 * s;
@@ -1461,6 +1498,7 @@ fn build_vinyl_coverflow(
             reflection_alpha: 0.85,
             hover_glow: hv + vinyl_reveal * 0.35,
             progress_ratio: item.progress_ratio(),
+            spin_angle: if ad < 0.6 { anim.vinyl_spin_angle } else { 0.0 },
         });
 
         let hit_w = base_size * scale * if vinyl_reveal > 0.3 { 1.15 } else { 0.78 };
@@ -1593,6 +1631,35 @@ fn build_vinyl_coverflow(
     });
 }
 
+fn build_audio_vinyl_stage(
+    win_w: f32,
+    win_h: f32,
+    s: f32,
+    anim: &UiAnimator,
+    item: &MediaItem,
+    cards: &mut Vec<CoverCard>,
+) {
+    let base_size = (win_h * 0.46).clamp(210.0 * s, 360.0 * s);
+    let morph = anim.audio_cover_morph.value.clamp(0.0, 1.0);
+    let stage_cx = win_w * 0.5 - base_size * 0.08;
+    let stage_cy = win_h * 0.44;
+    cards.push(CoverCard {
+        cover_id: Some(item.id),
+        center: [stage_cx, stage_cy],
+        size: [base_size, base_size],
+        tilt_y_rad: 0.0,
+        scale: 0.92 + 0.08 * morph,
+        alpha: morph,
+        corner_radius: 22.0 * s,
+        accent_rgb: item.primary_rgb,
+        vinyl_reveal: 1.0,
+        reflection_alpha: 0.85,
+        hover_glow: 0.35,
+        progress_ratio: 0.0,
+        spin_angle: anim.vinyl_spin_angle,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_playback_controls(
     win_w: f32,
@@ -1600,6 +1667,7 @@ fn build_playback_controls(
     s: f32,
     chrome_t: f32,
     alpha: f32,
+    is_audio_only: bool,
     anim: &UiAnimator,
     playback: &PlaybackState,
     panels: &mut Vec<GlassPanel>,
@@ -1810,16 +1878,19 @@ fn build_playback_controls(
         rect: fs_r,
     });
 
-    // Text capsule buttons: 字幕 | 音轨 | 倍速
-    let text_pills = [
-        (WidgetId::SubTrackCycle, "字幕".to_string(), 54.0 * s),
-        (WidgetId::AudioTrackCycle, "音轨".to_string(), 54.0 * s),
-        (
-            WidgetId::SpeedCycle,
-            format!("{:.2}x", playback.speed).replace(".00x", ".0x").replace(".50x", ".5x"),
-            58.0 * s,
-        ),
-    ];
+    // Text capsule buttons: 字幕 | 音轨 | 倍速 (pure audio hides subtitle & audio-track selectors)
+    let mut text_pills: Vec<(WidgetId, String, f32)> = Vec::with_capacity(3);
+    if !is_audio_only {
+        text_pills.push((WidgetId::SubTrackCycle, "字幕".to_string(), 54.0 * s));
+        text_pills.push((WidgetId::AudioTrackCycle, "音轨".to_string(), 54.0 * s));
+    }
+    text_pills.push((
+        WidgetId::SpeedCycle,
+        format!("{:.2}x", playback.speed)
+            .replace(".00x", ".0x")
+            .replace(".50x", ".5x"),
+        58.0 * s,
+    ));
 
     for (wid, label, pw) in text_pills {
         rx -= pw + 8.0 * s;
@@ -2374,7 +2445,7 @@ fn build_settings_modal(
         });
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: "Vulkan 零拷贝硬解引擎 · RK4 物理弹簧 · 纯 Rust 原生液态玻璃播放器".to_string(),
+            text: "纯 Rust 打造的液态玻璃媒体播放器 · 自动适配现代图形驱动（支持 DX12 / Metal / OpenGL 回退）".to_string(),
             x: body_x + 18.0 * s,
             y: y + 46.0 * s,
             max_w: body_w - 36.0 * s,

@@ -2,7 +2,10 @@
 //! RK4 spring animations, frameless window gestures, CoverFlow 3D vinyl carousel, and `libmpv` playback.
 
 use crate::config::AppConfig;
-use crate::library::{is_subtitle_file, is_video_file, MediaLibrary};
+use crate::library::{
+    is_media_file, is_subtitle_file, MediaKind, MediaLibrary, AUDIO_EXTENSIONS,
+    SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS,
+};
 use crate::ui::{
     build_ui_frame, fmt_time, AppPage, BuiltUi, HomeStyle, UiAnimator, WidgetId,
 };
@@ -16,7 +19,7 @@ use mpv_bridge::{align_up, MpvEngine};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wgpu::TextureFormat;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
@@ -123,6 +126,7 @@ pub struct LiquidPlayerApp {
     last_input_instant: Instant,
     last_click_instant: Option<Instant>,
     last_progress_save: Instant,
+    last_fallback_tick: Instant,
 
     config: AppConfig,
     library: MediaLibrary,
@@ -159,7 +163,11 @@ impl LiquidPlayerApp {
     ) -> Self {
         let now = Instant::now();
         let config = AppConfig::load();
-        let library = MediaLibrary::load_or_init();
+        let thumb_proxy = event_proxy.clone();
+        let wake_on_thumb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = thumb_proxy.send_event(UserEvent::Tick);
+        });
+        let library = MediaLibrary::load_or_init(Some(wake_on_thumb));
         let mut anim = UiAnimator::new();
         anim.theme = config.glass_theme();
         anim.theme_morph.value = match anim.theme {
@@ -216,6 +224,7 @@ impl LiquidPlayerApp {
             last_input_instant: now,
             last_click_instant: None,
             last_progress_save: now,
+            last_fallback_tick: now,
             config,
             library,
             anim,
@@ -241,6 +250,14 @@ impl LiquidPlayerApp {
 
     fn sync_zero_copy_ring(&mut self, width: u32, height: u32) {
         if self.anim.page != AppPage::Playing {
+            return;
+        }
+        if self
+            .active_play_idx
+            .and_then(|i| self.library.items.get(i))
+            .map(|it| it.kind == MediaKind::Audio)
+            .unwrap_or(false)
+        {
             return;
         }
         let (Some(ref mut mpv), Some(ref gpu), Some(ref mut renderer)) =
@@ -321,6 +338,13 @@ impl LiquidPlayerApp {
             .set_target(if hide_chrome { 0.0 } else { 1.0 });
         self.last_input_instant = Instant::now();
         self.live_video_colors = Some((item.primary_rgb, item.secondary_rgb));
+        self.anim.audio_cover_morph.value = 0.0;
+        self.anim.audio_cover_morph.set_target(1.0);
+        if item.kind == MediaKind::Audio {
+            self.anim.vinyl_spin_vel.set_target(0.85);
+        } else {
+            self.anim.vinyl_spin_vel.set_target(0.0);
+        }
 
         if let Some(ref mpv) = self.mpv {
             let resume = if self.config.resume_playback && item.resume_sec > 2.0 {
@@ -368,10 +392,17 @@ impl LiquidPlayerApp {
         let _ = std::thread::Builder::new()
             .name("file-dialog".into())
             .spawn(move || {
+                let mut all_media: Vec<&str> = Vec::with_capacity(
+                    VIDEO_EXTENSIONS.len() + AUDIO_EXTENSIONS.len(),
+                );
+                all_media.extend_from_slice(VIDEO_EXTENSIONS);
+                all_media.extend_from_slice(AUDIO_EXTENSIONS);
                 let picked = rfd::FileDialog::new()
-                    .set_title("选择视频或字幕文件")
-                    .add_filter("所有支持视频", crate::library::VIDEO_EXTENSIONS)
-                    .add_filter("外挂字幕", crate::library::SUBTITLE_EXTENSIONS)
+                    .set_title("选择媒体或字幕文件")
+                    .add_filter("所有支持媒体", &all_media)
+                    .add_filter("视频文件", VIDEO_EXTENSIONS)
+                    .add_filter("音频文件", AUDIO_EXTENSIONS)
+                    .add_filter("外挂字幕", SUBTITLE_EXTENSIONS)
                     .pick_files();
                 flag.store(false, Ordering::SeqCst);
                 if let Some(files) = picked {
@@ -841,7 +872,7 @@ impl LiquidPlayerApp {
 impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
-            UserEvent::VideoFrameReady => {
+            UserEvent::VideoFrameReady | UserEvent::Tick => {
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
@@ -871,9 +902,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 if let Some(idx) = self.library.add_folder_shallow(&folder) {
                     self.anim.select_carousel(idx, self.library.items.len());
                     self.anim
-                        .show_toast(format!("已导入文件夹，共 {} 部", self.library.items.len()));
+                        .show_toast(format!("已导入文件夹，共 {} 项", self.library.items.len()));
                 } else {
-                    self.anim.show_toast("该目录未找到视频文件");
+                    self.anim.show_toast("该目录未找到音视频文件");
                 }
                 if let Some(ref w) = self.window {
                     w.request_redraw();
@@ -931,9 +962,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
 
         let toast_msg = if mpv.as_ref().map(|m| m.is_zero_copy()).unwrap_or(false) {
-            format!("{} 零拷贝硬解 · HDR/杜比就绪", gpu.backend_label)
+            "硬件解码已就绪".to_string()
         } else {
-            format!("{} 液态玻璃引擎已就绪", gpu.backend_label)
+            "液态玻璃播放器已就绪".to_string()
         };
         self.anim.show_toast(toast_msg);
 
@@ -993,7 +1024,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     if let Some(idx) = self.library.add_folder_shallow(&path) {
                         self.play_library_index(idx);
                     }
-                } else if is_video_file(&path) || is_subtitle_file(&path) {
+                } else if is_media_file(&path) || is_subtitle_file(&path) {
                     self.open_file_and_play(&path);
                 } else {
                     self.anim.show_toast("不支持的文件格式");
@@ -1428,37 +1459,60 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     .as_ref()
                     .map(|m| m.state_snapshot())
                     .unwrap_or_default();
+                let is_audio_only = self.anim.page == AppPage::Playing
+                    && (self
+                        .active_play_idx
+                        .and_then(|i| self.library.items.get(i))
+                        .map(|it| it.kind == MediaKind::Audio)
+                        .unwrap_or(false)
+                        || (!playback.has_video && playback.duration > 0.1));
 
                 let mut zero_copy_mode = false;
-                if let Some(ref mpv) = self.mpv {
-                    let cur_gen = mpv.frame_generation();
-                    if mpv.is_zero_copy() {
-                        if mpv.zero_copy_has_frame() {
-                            zero_copy_mode = true;
-                            renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
-                        }
-                        if cur_gen != self.last_uploaded_gen {
-                            self.last_uploaded_gen = cur_gen;
-                        }
-                    } else if cur_gen != self.last_uploaded_gen {
-                        if let Some(vf) = mpv.latest_frame() {
-                            renderer.upload_video_frame(
-                                gpu,
-                                vf.width,
-                                vf.height,
-                                vf.padded_bytes_per_row,
-                                &vf.pixels,
-                            );
-                            self.live_video_colors = Some((vf.primary_rgb, vf.secondary_rgb));
-                            self.last_uploaded_gen = vf.generation;
+                if !is_audio_only {
+                    if let Some(ref mpv) = self.mpv {
+                        let cur_gen = mpv.frame_generation();
+                        if mpv.is_zero_copy() {
+                            if mpv.zero_copy_has_frame() {
+                                zero_copy_mode = true;
+                                renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
+                            }
+                            if cur_gen != self.last_uploaded_gen {
+                                self.last_uploaded_gen = cur_gen;
+                            }
+                        } else if cur_gen != self.last_uploaded_gen {
+                            if let Some(vf) = mpv.latest_frame() {
+                                renderer.upload_video_frame(
+                                    gpu,
+                                    vf.width,
+                                    vf.height,
+                                    vf.padded_bytes_per_row,
+                                    &vf.pixels,
+                                );
+                                self.live_video_colors = Some((vf.primary_rgb, vf.secondary_rgb));
+                                self.last_uploaded_gen = vf.generation;
+                            }
                         }
                     }
                 }
 
-                // 3. Auto-hide floating chrome after 2.8s of mouse inactivity during active playback
+                // Drive turntable spin velocity via spring on pure-audio play/pause
+                if self.anim.page == AppPage::Playing && is_audio_only {
+                    let target_vel = if !playback.paused && !playback.eof_reached {
+                        0.85
+                    } else {
+                        0.0
+                    };
+                    self.anim.vinyl_spin_vel.set_target(target_vel);
+                } else {
+                    self.anim.vinyl_spin_vel.set_target(0.0);
+                }
+
+                // 3. Auto-hide floating chrome after 2.8s of mouse inactivity during active video playback
                 if self.anim.page == AppPage::Playing
+                    && !is_audio_only
                     && !playback.paused
                     && !self.anim.drawer_open
+                    && !self.anim.settings_open
                     && !self.anim.dragging_seek
                     && !self.anim.dragging_volume
                     && now.duration_since(self.last_input_instant).as_secs_f32() > 2.8
@@ -1467,6 +1521,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         self.anim.chrome_reveal.set_target(0.0);
                         win.set_cursor_visible(false);
                     }
+                } else if is_audio_only && self.anim.chrome_reveal.target < 0.99 {
+                    self.anim.chrome_reveal.set_target(1.0);
+                    win.set_cursor_visible(true);
                 }
 
                 // 4. Periodically persist resume progress
@@ -1542,7 +1599,6 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     sz.height as f32,
                     dpi,
                     is_fs,
-                    gpu.backend_label,
                     &mut self.anim,
                     &self.config,
                     &self.library.items,
@@ -1570,14 +1626,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     capture_sweep_old,
                     sweep: active_sweep,
                     content_clip_y: built.content_clip_y,
-                    is_video_mode: self.anim.page == AppPage::Playing,
-                    zero_copy_video: zero_copy_mode,
+                    is_video_mode: self.anim.page == AppPage::Playing && !is_audio_only,
+                    zero_copy_video: zero_copy_mode && !is_audio_only,
                     video_rect: built.video_rect,
                     video_corner_radius: built.video_corner_radius,
                     primary_color: self.anim.ambient_primary.value(),
                     secondary_color: self.anim.ambient_secondary.value(),
                     ambient_intensity: if self.anim.page == AppPage::Playing {
-                        0.30
+                        if is_audio_only { 0.45 } else { 0.30 }
                     } else {
                         0.48
                     },
@@ -1592,12 +1648,12 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 self.rendered_frames += 1;
                 self.last_ui = Some(built);
 
-                // Keep continuous redraws only while springs animate or VinylFlow disc spins;
-                // during active video playback, `UserEvent::VideoFrameReady` wakes the loop per decoded frame.
+                // Keep continuous redraws while springs animate or turntable spins;
+                // during active video playback, `UserEvent::VideoFrameReady` wakes per frame.
                 let keep_animating = spring_active
                     || self.sweep_anim.is_some()
-                    || (self.anim.page == AppPage::Home
-                        && self.anim.home_style == HomeStyle::VinylFlow);
+                    || self.anim.vinyl_spin_vel.value.abs() > 0.01
+                    || !self.anim.vinyl_spin_vel.is_settled(1e-3);
                 if keep_animating {
                     win.request_redraw();
                 }
@@ -1608,9 +1664,27 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let need_tick =
+            self.anim.page == AppPage::Playing || self.library.pending_thumb_count() > 0;
+        let mut wake_at: Option<Instant> = None;
+
+        if need_tick {
+            let next_tick = self.last_fallback_tick + Duration::from_millis(250);
+            if now >= next_tick {
+                self.last_fallback_tick = now;
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+                wake_at = Some(now + Duration::from_millis(250));
+            } else {
+                wake_at = Some(next_tick);
+            }
+        }
+
         if let Some(limit_ms) = self.smoke_exit_after_ms {
-            let deadline = self.boot_instant + std::time::Duration::from_millis(limit_ms);
-            if Instant::now() >= deadline {
+            let deadline = self.boot_instant + Duration::from_millis(limit_ms);
+            if now >= deadline {
                 if !self.smoke_exited {
                     self.smoke_exited = true;
                     let perf = self
@@ -1634,8 +1708,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
                 event_loop.exit();
             } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                let target = match wake_at {
+                    Some(t) if t < deadline => t,
+                    _ => deadline,
+                };
+                event_loop.set_control_flow(ControlFlow::WaitUntil(target));
             }
+        } else if let Some(t) = wake_at {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(t));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }

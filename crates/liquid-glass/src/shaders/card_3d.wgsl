@@ -3,7 +3,7 @@
 struct CardUniforms {
     screen_size: vec2<f32>,
     time: f32,
-    _pad0: f32,
+    spin_angle: f32,
     center_size: vec4<f32>,          // [cx, cy, w, h] in pixels
     tilt_scale_alpha_rad: vec4<f32>, // [tilt_y_rad, scale, alpha, corner_radius]
     accent_vinyl: vec4<f32>,         // [r, g, b, vinyl_reveal (0..1)]
@@ -115,7 +115,7 @@ fn fs_card(in: VsOut) -> @location(0) vec4<f32> {
         let v_mask = disc_mask * hole_mask * clamp(vinyl_reveal * 1.25, 0.0, 1.0);
 
         if (v_mask > 0.002) {
-            let spin = u_card.time * 0.85;
+            let spin = u_card.spin_angle;
             let angle = atan2(dp.y, dp.x) + spin;
             let r_norm = clamp(dist / max(disc_r, 1.0), 0.0, 1.0);
 

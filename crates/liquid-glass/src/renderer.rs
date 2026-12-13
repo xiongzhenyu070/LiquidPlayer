@@ -67,7 +67,7 @@ const _: () = assert!(size_of::<SweepUniforms>() == 112);
 struct CardUniformsPadded {
     screen_size: [f32; 2],
     time: f32,
-    _pad0: f32,
+    spin_angle: f32,
     center_size: [f32; 4],
     tilt_scale_alpha_rad: [f32; 4],
     accent_vinyl: [f32; 4],
@@ -241,6 +241,7 @@ pub struct CoverCard {
     pub reflection_alpha: f32,
     pub hover_glow: f32,
     pub progress_ratio: f32,
+    pub spin_angle: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -1004,7 +1005,7 @@ impl LiquidRenderer {
                 card_buf_data.push(CardUniformsPadded {
                     screen_size,
                     time: scene.time,
-                    _pad0: 0.0,
+                    spin_angle: c.spin_angle,
                     center_size: [c.center[0], c.center[1], c.size[0], c.size[1]],
                     tilt_scale_alpha_rad: [c.tilt_y_rad, c.scale, c.alpha, c.corner_radius],
                     accent_vinyl: [
@@ -1281,7 +1282,7 @@ impl LiquidRenderer {
                 }
 
                 // Layer 0 (Content): Scissored below top bar, drawn BEFORE Overlay glass so Overlay cleanly occludes it
-                if content_panel_count > 0 || !content_labels.is_empty() {
+                if content_panel_count > 0 || card_count > 0 || !content_labels.is_empty() {
                     if clip_y > 0 {
                         rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
                     }
@@ -1290,6 +1291,18 @@ impl LiquidRenderer {
                         rpass.set_bind_group(0, &self.glass_bg, &[]);
                         rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
                         rpass.draw(0..6, 0..(content_panel_count as u32));
+                    }
+                    if card_count > 0 {
+                        rpass.set_pipeline(&self.card_pipeline);
+                        for (i, card) in scene.cards[..card_count].iter().enumerate() {
+                            let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
+                            let bg = card
+                                .cover_id
+                                .and_then(|id| self.cover_textures.get(&id).map(|(_, b)| b))
+                                .unwrap_or(&self.fallback_cover_bg);
+                            rpass.set_bind_group(0, bg, &[dyn_offset]);
+                            rpass.draw(0..6, 0..1);
+                        }
                     }
                     if !content_labels.is_empty() {
                         let _ = self.text_renderer.render(

@@ -16,6 +16,7 @@ use winit::event_loop::EventLoop;
 #[derive(Debug, Clone)]
 pub enum UserEvent {
     VideoFrameReady,
+    Tick,
     FilesPicked(Vec<PathBuf>),
     FolderPicked(PathBuf),
 }

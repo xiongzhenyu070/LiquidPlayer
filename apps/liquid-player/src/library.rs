@@ -7,16 +7,32 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "m2ts", "rmvb", "3gp", "mpeg",
     "mpg", "ogv", "asf",
 ];
 
+// Full audio extension table (ape/dsf/dff verified against bundled libmpv-2.dll decoders/demuxers)
+pub const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "flac", "wav", "aac", "ogg", "oga", "m4a", "opus", "wma", "aiff", "alac", "mka",
+    "ape", "dsf", "dff",
+];
+
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MediaKind {
+    #[default]
+    Video,
+    Audio,
+}
 
 pub fn is_video_file(path: &Path) -> bool {
     path.extension()
@@ -27,6 +43,21 @@ pub fn is_video_file(path: &Path) -> bool {
                 .any(|v| v.eq_ignore_ascii_case(ext))
         })
         .unwrap_or(false)
+}
+
+pub fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            AUDIO_EXTENSIONS
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(ext))
+        })
+        .unwrap_or(false)
+}
+
+pub fn is_media_file(path: &Path) -> bool {
+    is_video_file(path) || is_audio_file(path)
 }
 
 pub fn is_subtitle_file(path: &Path) -> bool {
@@ -51,6 +82,8 @@ pub struct MediaItem {
     pub primary_rgb: [f32; 3],
     pub secondary_rgb: [f32; 3],
     pub thumb_path: Option<PathBuf>,
+    #[serde(default)]
+    pub kind: MediaKind,
 }
 
 impl MediaItem {
@@ -75,6 +108,7 @@ pub struct ThumbReady {
 
 struct ThumbJob {
     id: u64,
+    kind: MediaKind,
     video_path: PathBuf,
     existing_thumb: Option<PathBuf>,
     seek_sec: f32,
@@ -85,10 +119,11 @@ pub struct MediaLibrary {
     db_file: PathBuf,
     job_tx: Sender<ThumbJob>,
     pub ready_rx: Receiver<ThumbReady>,
+    pub pending_thumbs: Arc<AtomicUsize>,
 }
 
 impl MediaLibrary {
-    pub fn load_or_init() -> Self {
+    pub fn load_or_init(wake_cb: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let data_dir = ProjectDirs::from("com", "LiquidSuite", "LiquidPlayer")
             .map(|p| p.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from("."));
@@ -98,12 +133,20 @@ impl MediaLibrary {
 
         let (job_tx, job_rx) = mpsc::channel::<ThumbJob>();
         let (ready_tx, ready_rx) = mpsc::channel::<ThumbReady>();
+        let pending_thumbs = Arc::new(AtomicUsize::new(0));
+        let worker_pending = Arc::clone(&pending_thumbs);
         let worker_thumbs_dir = thumbs_dir.clone();
 
         thread::Builder::new()
             .name("liquid-thumb-worker".to_string())
             .spawn(move || {
-                Self::thumb_worker_loop(job_rx, ready_tx, worker_thumbs_dir);
+                Self::thumb_worker_loop(
+                    job_rx,
+                    ready_tx,
+                    worker_thumbs_dir,
+                    worker_pending,
+                    wake_cb,
+                );
             })
             .ok();
 
@@ -112,29 +155,36 @@ impl MediaLibrary {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-        // Remove stale entries whose files were deleted
+        // Remove stale entries whose files were deleted & infer kind for legacy entries
         items.retain(|it| it.path.exists());
+        for it in &mut items {
+            if is_audio_file(&it.path) {
+                it.kind = MediaKind::Audio;
+            }
+        }
 
         let mut lib = Self {
             items,
             db_file,
             job_tx,
             ready_rx,
+            pending_thumbs,
         };
 
         lib.seed_initial_items_if_needed();
 
         // Queue thumbnail loading/extraction for all items
-        let snapshot: Vec<(u64, PathBuf, Option<PathBuf>, usize)> = lib
+        let snapshot: Vec<(u64, MediaKind, PathBuf, Option<PathBuf>, usize)> = lib
             .items
             .iter()
             .enumerate()
-            .map(|(idx, it)| (it.id, it.path.clone(), it.thumb_path.clone(), idx))
+            .map(|(idx, it)| (it.id, it.kind, it.path.clone(), it.thumb_path.clone(), idx))
             .collect();
-        for (id, path, existing_thumb, idx) in snapshot {
+        for (id, kind, path, existing_thumb, idx) in snapshot {
             let seek_sec = 1.2 + (idx % 4) as f32 * 1.5;
-            let _ = lib.job_tx.send(ThumbJob {
+            lib.enqueue_thumb(ThumbJob {
                 id,
+                kind,
                 video_path: path,
                 existing_thumb,
                 seek_sec,
@@ -142,6 +192,17 @@ impl MediaLibrary {
         }
 
         lib
+    }
+
+    fn enqueue_thumb(&self, job: ThumbJob) {
+        self.pending_thumbs.fetch_add(1, Ordering::Relaxed);
+        if self.job_tx.send(job).is_err() {
+            self.pending_thumbs.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn pending_thumb_count(&self) -> usize {
+        self.pending_thumbs.load(Ordering::Relaxed)
     }
 
     pub fn add_or_touch_path(&mut self, path: &Path) -> usize {
@@ -154,14 +215,25 @@ impl MediaLibrary {
         }
 
         let id = hash_path(&clean_path, 0);
+        let kind = if is_audio_file(&clean_path) {
+            MediaKind::Audio
+        } else {
+            MediaKind::Video
+        };
         let title = clean_path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "未命名视频".to_string());
+            .unwrap_or_else(|| "未命名媒体".to_string());
         let ext_tag = clean_path
             .extension()
             .map(|e| e.to_string_lossy().to_uppercase())
-            .unwrap_or_else(|| "VIDEO".to_string());
+            .unwrap_or_else(|| {
+                if kind == MediaKind::Audio {
+                    "AUDIO".to_string()
+                } else {
+                    "VIDEO".to_string()
+                }
+            });
 
         let palettes: [([f32; 3], [f32; 3]); 5] = [
             ([0.24, 0.62, 0.96], [0.54, 0.28, 0.92]),
@@ -175,18 +247,24 @@ impl MediaLibrary {
         let item = MediaItem {
             id,
             title,
-            subtitle_tag: format!("{ext_tag} · 本地媒体"),
+            subtitle_tag: if kind == MediaKind::Audio {
+                format!("{ext_tag} · 本地音频")
+            } else {
+                format!("{ext_tag} · 本地媒体")
+            },
             path: clean_path.clone(),
             resume_sec: 0.0,
             duration_sec: 0.0,
             primary_rgb: p_col,
             secondary_rgb: s_col,
             thumb_path: None,
+            kind,
         };
 
         self.items.insert(0, item);
-        let _ = self.job_tx.send(ThumbJob {
+        self.enqueue_thumb(ThumbJob {
             id,
+            kind,
             video_path: clean_path,
             existing_thumb: None,
             seek_sec: 1.5,
@@ -201,7 +279,7 @@ impl MediaLibrary {
         };
         let mut files: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|x| x.path()))
-            .filter(|p| p.is_file() && is_video_file(p))
+            .filter(|p| p.is_file() && is_media_file(p))
             .collect();
         files.sort();
 
@@ -261,7 +339,7 @@ impl MediaLibrary {
                 if let Ok(rd) = fs::read_dir(vid_dir) {
                     let mut found: Vec<PathBuf> = rd
                         .filter_map(|e| e.ok().map(|x| x.path()))
-                        .filter(|p| p.is_file() && is_video_file(p))
+                        .filter(|p| p.is_file() && is_media_file(p))
                         .collect();
                     found.sort();
                     for p in found.into_iter().take(12) {
@@ -316,6 +394,7 @@ impl MediaLibrary {
                         primary_rgb: p_rgb,
                         secondary_rgb: s_rgb,
                         thumb_path: None,
+                        kind: MediaKind::Video,
                     });
                 }
             } else {
@@ -329,60 +408,124 @@ impl MediaLibrary {
         job_rx: Receiver<ThumbJob>,
         ready_tx: Sender<ThumbReady>,
         thumbs_dir: PathBuf,
+        pending_thumbs: Arc<AtomicUsize>,
+        wake_cb: Option<Arc<dyn Fn() + Send + Sync>>,
     ) {
         while let Ok(job) = job_rx.recv() {
-            let out_jpg = job
-                .existing_thumb
-                .filter(|p| p.exists())
-                .unwrap_or_else(|| {
-                    let dest = thumbs_dir.join(format!("cover_{:016x}.jpg", job.id));
-                    if !dest.exists() {
-                        let seek_arg = format!("{:.2}", job.seek_sec);
-                        let ok = Command::new("ffmpeg")
+            let dest = thumbs_dir.join(format!("cover_{:016x}.jpg", job.id));
+            let existing = job.existing_thumb.filter(|p| {
+                p.exists() && fs::metadata(p).map(|m| m.len() > 128).unwrap_or(false)
+            });
+
+            let out_jpg = if let Some(p) = existing {
+                Some(p)
+            } else if dest.exists()
+                && fs::metadata(&dest).map(|m| m.len() > 128).unwrap_or(false)
+            {
+                Some(dest)
+            } else {
+                let tmp = thumbs_dir.join(format!("cover_{:016x}.tmp.jpg", job.id));
+                let _ = fs::remove_file(&tmp);
+                let ok = match job.kind {
+                    MediaKind::Audio => {
+                        let mut cmd = Command::new("ffmpeg");
+                        cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+                            .arg(&job.video_path)
                             .args([
-                                "-hide_banner",
-                                "-loglevel",
-                                "error",
-                                "-ss",
-                                &seek_arg,
-                                "-i",
+                                "-an", "-vcodec", "mjpeg", "-frames:v", "1", "-vf", "scale=512:-2",
+                                "-q:v", "3", "-y",
                             ])
+                            .arg(&tmp);
+                        run_ffmpeg_with_timeout(cmd, Duration::from_secs(5))
+                    }
+                    MediaKind::Video => {
+                        let seek_arg = format!("{:.2}", job.seek_sec);
+                        let mut cmd1 = Command::new("ffmpeg");
+                        cmd1.args(["-hide_banner", "-loglevel", "error", "-ss", &seek_arg, "-i"])
                             .arg(&job.video_path)
                             .args(["-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "3", "-y"])
-                            .arg(&dest)
-                            .status()
-                            .map(|s| s.success())
-                            .unwrap_or(false);
-
-                        if !ok || !dest.exists() {
-                            let _ = Command::new("ffmpeg")
-                                .args(["-hide_banner", "-loglevel", "error", "-i"])
+                            .arg(&tmp);
+                        let first_ok = run_ffmpeg_with_timeout(cmd1, Duration::from_secs(5))
+                            && fs::metadata(&tmp).map(|m| m.len() > 128).unwrap_or(false);
+                        if first_ok {
+                            true
+                        } else {
+                            let _ = fs::remove_file(&tmp);
+                            let mut cmd2 = Command::new("ffmpeg");
+                            cmd2.args(["-hide_banner", "-loglevel", "error", "-i"])
                                 .arg(&job.video_path)
                                 .args(["-frames:v", "1", "-vf", "scale=512:-2", "-q:v", "3", "-y"])
-                                .arg(&dest)
-                                .status();
+                                .arg(&tmp);
+                            run_ffmpeg_with_timeout(cmd2, Duration::from_secs(5))
                         }
                     }
-                    dest
-                });
+                };
 
-            if out_jpg.exists() {
-                if let Ok(img) = image::open(&out_jpg) {
+                let valid = ok && fs::metadata(&tmp).map(|m| m.len() > 128).unwrap_or(false);
+                if valid && fs::rename(&tmp, &dest).is_ok() {
+                    Some(dest)
+                } else {
+                    let _ = fs::remove_file(&tmp);
+                    None
+                }
+            };
+
+            if let Some(jpg_path) = out_jpg {
+                if let Ok(img) = image::open(&jpg_path) {
                     let rgba_img = img.to_rgba8();
                     let (w, h) = rgba_img.dimensions();
                     let raw = rgba_img.into_raw();
                     let (primary_rgb, secondary_rgb) = extract_cover_palette(&raw, w, h);
-                    let _ = ready_tx.send(ThumbReady {
-                        id: job.id,
-                        width: w,
-                        height: h,
-                        rgba: raw,
-                        primary_rgb,
-                        secondary_rgb,
-                        thumb_path: Some(out_jpg),
-                    });
+                    if ready_tx
+                        .send(ThumbReady {
+                            id: job.id,
+                            width: w,
+                            height: h,
+                            rgba: raw,
+                            primary_rgb,
+                            secondary_rgb,
+                            thumb_path: Some(jpg_path),
+                        })
+                        .is_ok()
+                    {
+                        if let Some(ref w) = wake_cb {
+                            w();
+                        }
+                    }
                 }
             }
+            pending_thumbs.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn run_ffmpeg_with_timeout(mut cmd: Command, timeout: Duration) -> bool {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return false,
         }
     }
 }
@@ -476,4 +619,39 @@ fn hash_path(p: &Path, salt: u64) -> u64 {
     p.to_string_lossy().hash(&mut h);
     salt.hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_and_video_extensions_unified() {
+        for ext in ["mp3", "FLAC", "wav", "aac", "ogg", "m4a", "opus", "wma", "aiff", "alac", "mka", "ape", "dsf", "dff"] {
+            let p = PathBuf::from(format!("track.{ext}"));
+            assert!(is_audio_file(&p), "expected audio: {ext}");
+            assert!(is_media_file(&p), "expected media: {ext}");
+        }
+        assert!(is_video_file(Path::new("clip.mp4")));
+        assert!(is_media_file(Path::new("clip.mkv")));
+        assert!(!is_media_file(Path::new("notes.txt")));
+    }
+
+    #[test]
+    fn legacy_media_item_without_kind_defaults_to_video() {
+        let legacy_json = r#"{
+            "id": 42,
+            "title": "legacy",
+            "subtitle_tag": "MP4",
+            "path": "C:/Videos/test.mp4",
+            "resume_sec": 12.5,
+            "duration_sec": 120.0,
+            "primary_rgb": [0.2, 0.5, 0.8],
+            "secondary_rgb": [0.1, 0.3, 0.6],
+            "thumb_path": null
+        }"#;
+        let item: MediaItem = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(item.kind, MediaKind::Video);
+        assert_eq!(item.title, "legacy");
+    }
 }
