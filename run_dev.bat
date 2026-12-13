@@ -9,6 +9,6 @@ if not exist "target\release\libmpv-2.dll" (
 if exist "target\release\liquid-player.exe" (
     start "" "target\release\liquid-player.exe" %*
 ) else (
-    echo 找不到 target\release\liquid-player.exe，请先执行 cargo build --release
+    echo 未找到 target\release\liquid-player.exe，请先运行 cargo build --release
     pause
 )

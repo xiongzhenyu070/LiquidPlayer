@@ -500,6 +500,7 @@ pub fn build_ui_frame(
     items: &[MediaItem],
     playback: &PlaybackState,
     active_play_idx: Option<usize>,
+    preview_video_idx: Option<usize>,
 ) -> BuiltUi {
     let s = dpi.clamp(1.0, 2.5);
     let mut cards = Vec::with_capacity(24);
@@ -556,6 +557,7 @@ pub fn build_ui_frame(
                 eff_alpha,
                 anim,
                 items,
+                preview_video_idx,
                 &mut cards,
                 &mut panels,
                 &mut labels,
@@ -571,6 +573,7 @@ pub fn build_ui_frame(
                 vinyl_alpha,
                 anim,
                 items,
+                preview_video_idx,
                 &mut cards,
                 &mut panels,
                 &mut labels,
@@ -1165,6 +1168,7 @@ fn build_efficiency_home(
     alpha: f32,
     anim: &mut UiAnimator,
     items: &[MediaItem],
+    preview_video_idx: Option<usize>,
     cards: &mut Vec<CoverCard>,
     panels: &mut Vec<GlassPanel>,
     labels: &mut Vec<TextLabel>,
@@ -1362,6 +1366,7 @@ fn build_efficiency_home(
             hover_glow: hv,
             progress_ratio: item.progress_ratio(),
             spin_angle: 0.0,
+            use_live_video: preview_video_idx == Some(idx),
         });
 
         let text_top = rect.y + thumb_pad + th + 8.0 * s;
@@ -1440,6 +1445,7 @@ fn build_vinyl_coverflow(
     alpha: f32,
     anim: &mut UiAnimator,
     items: &[MediaItem],
+    preview_video_idx: Option<usize>,
     cards: &mut Vec<CoverCard>,
     panels: &mut Vec<GlassPanel>,
     labels: &mut Vec<TextLabel>,
@@ -1499,6 +1505,7 @@ fn build_vinyl_coverflow(
             hover_glow: hv + vinyl_reveal * 0.35,
             progress_ratio: item.progress_ratio(),
             spin_angle: if ad < 0.6 { anim.vinyl_spin_angle } else { 0.0 },
+            use_live_video: preview_video_idx == Some(idx) && ad < 0.6,
         });
 
         let hit_w = base_size * scale * if vinyl_reveal > 0.3 { 1.15 } else { 0.78 };
@@ -1657,6 +1664,7 @@ fn build_audio_vinyl_stage(
         hover_glow: 0.35,
         progress_ratio: 0.0,
         spin_angle: anim.vinyl_spin_angle,
+        use_live_video: false,
     });
 }
 

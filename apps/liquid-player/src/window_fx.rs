@@ -7,6 +7,9 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CAPTION,
+    };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Ok(handle) = window.window_handle() else {
@@ -19,17 +22,30 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     let rounded = !window.is_maximized() && window.fullscreen().is_none();
 
     unsafe {
+        // Windows 11 supports DWMWA_WINDOW_CORNER_PREFERENCE natively without SetWindowRgn;
+        // calling SetWindowRgn on Win11 disables DWM non-client styling and triggers classic XP caption buttons.
         let pref = if rounded {
             DWMWCP_ROUND.0 as u32
         } else {
             DWMWCP_DONOTROUND.0 as u32
         };
-        let _ = DwmSetWindowAttribute(
+        if DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &pref as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
-        );
+        )
+        .is_ok()
+        {
+            return;
+        }
+
+        // Windows 10 fallback: strip WS_CAPTION so classic non-client buttons cannot paint, then clip rounded corners.
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let caption_bits = WS_CAPTION.0 as i32;
+        if (style & caption_bits) != 0 {
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !caption_bits);
+        }
 
         if rounded {
             let sz = window.inner_size();
@@ -43,10 +59,8 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
                     r * 2,
                     r * 2,
                 );
-                if !hrgn.is_invalid() {
-                    if SetWindowRgn(hwnd, Some(hrgn), true) == 0 {
-                        let _ = DeleteObject(hrgn.into());
-                    }
+                if !hrgn.is_invalid() && SetWindowRgn(hwnd, Some(hrgn), true) == 0 {
+                    let _ = DeleteObject(hrgn.into());
                 }
             }
         } else {

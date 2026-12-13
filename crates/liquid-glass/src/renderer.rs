@@ -242,6 +242,7 @@ pub struct CoverCard {
     pub hover_glow: f32,
     pub progress_ratio: f32,
     pub spin_angle: f32,
+    pub use_live_video: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -320,6 +321,8 @@ pub struct LiquidRenderer {
     card_uniform_buf: Buffer,
     fallback_cover_tex: Texture,
     fallback_cover_bg: BindGroup,
+    video_card_bg: BindGroup,
+    zero_copy_card_bgs: Option<[BindGroup; 3]>,
     cover_textures: HashMap<u64, (Texture, BindGroup)>,
 
     // Pass 2 & Passthrough: Mipmap downsample chain (<=5 mip levels)
@@ -483,6 +486,13 @@ impl LiquidRenderer {
             device,
             &card_bgl,
             &fallback_cover_view,
+            &linear_sampler,
+            &card_uniform_buf,
+        );
+        let video_card_bg = Self::make_card_bg(
+            device,
+            &card_bgl,
+            &video_view,
             &linear_sampler,
             &card_uniform_buf,
         );
@@ -734,6 +744,8 @@ impl LiquidRenderer {
             card_uniform_buf,
             fallback_cover_tex,
             fallback_cover_bg,
+            video_card_bg,
+            zero_copy_card_bgs: None,
             cover_textures: HashMap::new(),
             blur_bgl,
             downsample_pipeline,
@@ -792,9 +804,10 @@ impl LiquidRenderer {
         );
     }
 
-    /// Binds a triple-buffered ring of zero-copy D3D11->Vulkan shared VRAM textures.
+    /// Binds a triple-buffered ring of zero-copy shared VRAM textures.
     pub fn set_zero_copy_video_ring(&mut self, ctx: &GpuContext, textures: [Texture; 3]) {
-        let make_slot = |tex: Texture| -> (Texture, BindGroup) {
+        let mut card_bgs: Vec<BindGroup> = Vec::with_capacity(3);
+        let mut make_slot = |tex: Texture| -> (Texture, BindGroup) {
             let view = tex.create_view(&TextureViewDescriptor::default());
             let bg = ctx.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("zero_copy_ambient_bg"),
@@ -814,10 +827,18 @@ impl LiquidRenderer {
                     },
                 ],
             });
+            card_bgs.push(Self::make_card_bg(
+                &ctx.device,
+                &self.card_bgl,
+                &view,
+                &self.linear_sampler,
+                &self.card_uniform_buf,
+            ));
             (tex, bg)
         };
         let [t0, t1, t2] = textures;
         self.zero_copy_slots = Some([make_slot(t0), make_slot(t1), make_slot(t2)]);
+        self.zero_copy_card_bgs = <[BindGroup; 3]>::try_from(card_bgs).ok();
         self.active_zero_copy_slot = 0;
     }
 
@@ -827,6 +848,7 @@ impl LiquidRenderer {
 
     pub fn clear_zero_copy_ring(&mut self) {
         self.zero_copy_slots = None;
+        self.zero_copy_card_bgs = None;
     }
 
     /// Uploads a 256-byte row-aligned `rgb0` decoded video frame into Vulkan texture memory (SW fallback).
@@ -880,6 +902,13 @@ impl LiquidRenderer {
                     },
                 ],
             });
+            self.video_card_bg = Self::make_card_bg(
+                &ctx.device,
+                &self.card_bgl,
+                &view,
+                &self.linear_sampler,
+                &self.card_uniform_buf,
+            );
             self.video_tex = tex;
             self.video_view = view;
             self.video_dims = (width, height);
@@ -1016,7 +1045,7 @@ impl LiquidRenderer {
                     ],
                     extra: [
                         c.reflection_alpha,
-                        if has_tex { 1.0 } else { 0.0 },
+                        if c.use_live_video || has_tex { 1.0 } else { 0.0 },
                         c.hover_glow,
                         c.progress_ratio,
                     ],
@@ -1200,10 +1229,20 @@ impl LiquidRenderer {
                     rpass.set_pipeline(&self.card_pipeline);
                     for (i, card) in scene.cards[..card_count].iter().enumerate() {
                         let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
-                        let bg = card
-                            .cover_id
-                            .and_then(|id| self.cover_textures.get(&id).map(|(_, b)| b))
-                            .unwrap_or(&self.fallback_cover_bg);
+                        let bg = if card.use_live_video {
+                            if scene.zero_copy_video {
+                                self.zero_copy_card_bgs
+                                    .as_ref()
+                                    .map(|bgs| &bgs[self.active_zero_copy_slot % 3])
+                                    .unwrap_or(&self.video_card_bg)
+                            } else {
+                                &self.video_card_bg
+                            }
+                        } else {
+                            card.cover_id
+                                .and_then(|id| self.cover_textures.get(&id).map(|(_, b)| b))
+                                .unwrap_or(&self.fallback_cover_bg)
+                        };
                         rpass.set_bind_group(0, bg, &[dyn_offset]);
                         rpass.draw(0..6, 0..1);
                     }

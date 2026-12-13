@@ -3,3 +3,4 @@ vendor/mpv/*.dll
 vendor/mpv/*.7z
 *.log
 assets/demo_aurora.mp4
+/dist

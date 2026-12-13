@@ -3,6 +3,7 @@
 mod app;
 mod config;
 mod library;
+mod single_instance;
 mod ui;
 mod window_fx;
 
@@ -19,6 +20,14 @@ pub enum UserEvent {
     Tick,
     FilesPicked(Vec<PathBuf>),
     FolderPicked(PathBuf),
+}
+
+struct CliArgs {
+    startup_files: Vec<PathBuf>,
+    smoke_ms: Option<u64>,
+    demo_sweep: Option<String>,
+    demo_settings: Option<String>,
+    demo_preview: Option<usize>,
 }
 
 fn init_logging() {
@@ -54,11 +63,12 @@ fn init_logging() {
     log::info!("LiquidPlayer starting up (log file: {})", log_path.display());
 }
 
-fn parse_cli_args() -> (Option<PathBuf>, Option<u64>, Option<String>, Option<String>) {
-    let mut startup_file: Option<PathBuf> = None;
+fn parse_cli_args() -> CliArgs {
+    let mut startup_files: Vec<PathBuf> = Vec::new();
     let mut smoke_ms: Option<u64> = None;
     let mut demo_sweep: Option<String> = None;
     let mut demo_settings: Option<String> = None;
+    let mut demo_preview: Option<usize> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -74,19 +84,43 @@ fn parse_cli_args() -> (Option<PathBuf>, Option<u64>, Option<String>, Option<Str
             if let Some(v) = args.next() {
                 demo_settings = Some(v);
             }
-        } else if !arg.starts_with("--") && startup_file.is_none() {
+        } else if arg == "--demo-preview" {
+            if let Some(v) = args.next() {
+                demo_preview = v.parse::<usize>().ok();
+            }
+        } else if !arg.starts_with("--") {
             let p = PathBuf::from(&arg);
             if p.exists() {
-                startup_file = Some(p);
+                startup_files.push(p);
             }
         }
     }
-    (startup_file, smoke_ms, demo_sweep, demo_settings)
+    CliArgs {
+        startup_files,
+        smoke_ms,
+        demo_sweep,
+        demo_settings,
+        demo_preview,
+    }
 }
 
 fn main() {
+    let cli = parse_cli_args();
+    let is_isolated_test = cli.smoke_ms.is_some()
+        || cli.demo_sweep.is_some()
+        || cli.demo_settings.is_some()
+        || cli.demo_preview.is_some();
+
+    let _instance_guard = if is_isolated_test {
+        None
+    } else {
+        let Some(guard) = single_instance::try_acquire_or_forward(&cli.startup_files) else {
+            return;
+        };
+        Some(guard)
+    };
+
     init_logging();
-    let (startup_file, smoke_ms, demo_sweep, demo_settings) = parse_cli_args();
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
@@ -97,7 +131,18 @@ fn main() {
     };
 
     let proxy = event_loop.create_proxy();
-    let mut app = LiquidPlayerApp::new(startup_file, smoke_ms, demo_sweep, demo_settings, proxy);
+    if !is_isolated_test {
+        single_instance::spawn_ipc_listener(proxy.clone());
+    }
+
+    let mut app = LiquidPlayerApp::new(
+        cli.startup_files,
+        cli.smoke_ms,
+        cli.demo_sweep,
+        cli.demo_settings,
+        cli.demo_preview,
+        proxy,
+    );
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("EventLoop exited with error: {e}");
     }

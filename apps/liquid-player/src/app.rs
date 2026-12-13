@@ -115,10 +115,34 @@ impl ThemeSweepAnim {
     }
 }
 
+struct PreviewState {
+    candidate_idx: Option<usize>,
+    candidate_since: Instant,
+    active_idx: Option<usize>,
+    started_at: Option<Instant>,
+    finished_idx: Option<usize>,
+    has_video_frame: bool,
+}
+
+impl PreviewState {
+    fn new(now: Instant) -> Self {
+        Self {
+            candidate_idx: None,
+            candidate_since: now,
+            active_idx: None,
+            started_at: None,
+            finished_idx: None,
+            has_video_frame: false,
+        }
+    }
+}
+
 pub struct LiquidPlayerApp {
-    startup_file: Option<PathBuf>,
+    startup_files: Vec<PathBuf>,
     smoke_exit_after_ms: Option<u64>,
     demo_sweep: Option<String>,
+    demo_preview: Option<usize>,
+    demo_preview_pin: Option<usize>,
     smoke_exited: bool,
     boot_instant: Instant,
     sweep_anim: Option<ThemeSweepAnim>,
@@ -131,6 +155,7 @@ pub struct LiquidPlayerApp {
     config: AppConfig,
     library: MediaLibrary,
     anim: UiAnimator,
+    preview: PreviewState,
     dialog_open: Arc<AtomicBool>,
     active_play_idx: Option<usize>,
     eof_handled: bool,
@@ -155,10 +180,11 @@ pub struct LiquidPlayerApp {
 
 impl LiquidPlayerApp {
     pub fn new(
-        startup_file: Option<PathBuf>,
+        startup_files: Vec<PathBuf>,
         smoke_exit_after_ms: Option<u64>,
         demo_sweep: Option<String>,
         demo_settings: Option<String>,
+        demo_preview: Option<usize>,
         event_proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
         let now = Instant::now();
@@ -214,9 +240,11 @@ impl LiquidPlayerApp {
         }
 
         Self {
-            startup_file,
+            startup_files,
             smoke_exit_after_ms,
             demo_sweep,
+            demo_preview,
+            demo_preview_pin: None,
             smoke_exited: false,
             boot_instant: now,
             sweep_anim: None,
@@ -228,6 +256,7 @@ impl LiquidPlayerApp {
             config,
             library,
             anim,
+            preview: PreviewState::new(now),
             dialog_open: Arc::new(AtomicBool::new(false)),
             active_play_idx: None,
             eof_handled: false,
@@ -248,12 +277,34 @@ impl LiquidPlayerApp {
         }
     }
 
+    fn stop_preview(&mut self) {
+        if self.preview.active_idx.take().is_some() {
+            self.preview.started_at = None;
+            self.preview.has_video_frame = false;
+            self.anim.vinyl_spin_vel.set_target(0.0);
+            if self.anim.page == AppPage::Home {
+                if let Some(ref mpv) = self.mpv {
+                    mpv.stop_to_home();
+                }
+                if let Some(ref mut renderer) = self.renderer {
+                    renderer.clear_zero_copy_ring();
+                }
+                self.zero_copy_dims = (0, 0);
+            }
+        }
+    }
+
     fn sync_zero_copy_ring(&mut self, width: u32, height: u32) {
-        if self.anim.page != AppPage::Playing {
+        let is_preview = self.anim.page == AppPage::Home && self.preview.active_idx.is_some();
+        if self.anim.page != AppPage::Playing && !is_preview {
             return;
         }
-        if self
-            .active_play_idx
+        let target_idx = if is_preview {
+            self.preview.active_idx
+        } else {
+            self.active_play_idx
+        };
+        if target_idx
             .and_then(|i| self.library.items.get(i))
             .map(|it| it.kind == MediaKind::Audio)
             .unwrap_or(false)
@@ -268,9 +319,10 @@ impl LiquidPlayerApp {
         if !mpv.is_zero_copy() {
             return;
         }
-        // Align upward to 64px blocks and cap to min(window, video) so 1080p video in a 1440p window
-        // does not waste Intel UHD fillrate upscaling inside libmpv.
-        let (cap_w, cap_h) = {
+        // Align upward to 64px blocks and cap to min(window, video); cap Home preview to 640x360.
+        let (cap_w, cap_h) = if is_preview {
+            (width.min(640), height.min(360))
+        } else {
             let st = mpv.state_snapshot();
             if st.has_video && st.video_w >= 64 && st.video_h >= 64 {
                 (width.min(st.video_w), height.min(st.video_h))
@@ -326,6 +378,10 @@ impl LiquidPlayerApp {
         if idx >= self.library.items.len() {
             return;
         }
+        self.stop_preview();
+        self.preview.candidate_idx = None;
+        self.preview.finished_idx = None;
+        self.demo_preview_pin = None;
         let item = self.library.items[idx].clone();
         self.active_play_idx = Some(idx);
         self.eof_handled = false;
@@ -366,17 +422,38 @@ impl LiquidPlayerApp {
         }
     }
 
-    fn open_file_and_play(&mut self, path: &Path) {
-        if is_subtitle_file(path) {
-            if let Some(ref mpv) = self.mpv {
-                if mpv.add_external_subtitle(path).is_ok() {
-                    self.anim.show_toast("已挂载外挂字幕");
+    fn open_files_and_play(&mut self, files: &[PathBuf]) {
+        self.stop_preview();
+        let mut first_media_idx: Option<usize> = None;
+        let mut pending_subs: Vec<PathBuf> = Vec::new();
+        for path in files {
+            if !path.exists() {
+                continue;
+            }
+            if is_subtitle_file(path) {
+                pending_subs.push(path.clone());
+            } else if is_media_file(path) {
+                let idx = self.library.add_or_touch_path(path);
+                if first_media_idx.is_none() {
+                    first_media_idx = Some(idx);
                 }
             }
-            return;
         }
-        let idx = self.library.add_or_touch_path(path);
-        self.play_library_index(idx);
+        if let Some(idx) = first_media_idx {
+            self.play_library_index(idx);
+        }
+        if !pending_subs.is_empty() {
+            if let Some(ref mpv) = self.mpv {
+                for sub in &pending_subs {
+                    let _ = mpv.add_external_subtitle(sub);
+                }
+                self.anim.show_toast("已挂载外挂字幕");
+            }
+        }
+    }
+
+    fn open_file_and_play(&mut self, path: &Path) {
+        self.open_files_and_play(&[path.to_path_buf()]);
     }
 
     fn trigger_open_file_dialog(&mut self) {
@@ -878,23 +955,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
             }
             UserEvent::FilesPicked(files) => {
-                let mut first_vid_idx = None;
-                for f in files {
-                    if is_subtitle_file(&f) {
-                        if let Some(ref mpv) = self.mpv {
-                            let _ = mpv.add_external_subtitle(&f);
-                            self.anim.show_toast("已挂载外挂字幕");
-                        }
-                    } else {
-                        let idx = self.library.add_or_touch_path(&f);
-                        if first_vid_idx.is_none() {
-                            first_vid_idx = Some(idx);
-                        }
-                    }
+                if let Some(ref w) = self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
                 }
-                if let Some(idx) = first_vid_idx {
-                    self.play_library_index(idx);
-                } else if let Some(ref w) = self.window {
+                if !files.is_empty() {
+                    self.open_files_and_play(&files);
+                }
+                if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
             }
@@ -981,10 +1049,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         self.renderer = Some(renderer);
         self.mpv = mpv;
 
-        if let Some(start_path) = self.startup_file.take() {
-            if start_path.exists() {
-                self.open_file_and_play(&start_path);
-            }
+        let start_files = std::mem::take(&mut self.startup_files);
+        if !start_files.is_empty() {
+            self.open_files_and_play(&start_files);
         }
     }
 
@@ -996,6 +1063,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
     ) {
         match event {
             WindowEvent::CloseRequested => {
+                self.stop_preview();
                 self.save_current_progress();
                 self.persist_volume_if_needed();
                 self.library.save();
@@ -1421,6 +1489,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         }
                     }
                     if self.rendered_frames == 6 {
+                        if let Some(idx) = self.demo_preview.take() {
+                            if idx < self.library.items.len() {
+                                self.demo_preview_pin = Some(idx);
+                            }
+                        }
                         if let Some(mode) = self.demo_sweep.take() {
                             match mode.as_str() {
                                 "scheme" => {
@@ -1436,6 +1509,95 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                                     );
                                 }
                                 _ => {}
+                            }
+                        }
+                    }
+
+                    // Stage D: Home preselect 300ms debounce + N-second non-looping auto-preview
+                    if self.anim.page == AppPage::Home {
+                        if matches!(self.hovered_widget, Some(WidgetId::GridCard(_))) {
+                            self.demo_preview_pin = None;
+                        }
+                        let candidate = if self.config.preview_enabled
+                            && !self.anim.settings_open
+                            && !self.anim.drawer_open
+                            && !self.anim.dragging_carousel
+                            && self.sweep_anim.is_none()
+                        {
+                            match self.anim.home_style {
+                                HomeStyle::Efficiency => match self.hovered_widget {
+                                    Some(WidgetId::GridCard(i))
+                                        if i < self.library.items.len() =>
+                                    {
+                                        Some(i)
+                                    }
+                                    _ => self
+                                        .demo_preview_pin
+                                        .filter(|&i| i < self.library.items.len()),
+                                },
+                                HomeStyle::VinylFlow => {
+                                    if !self.library.items.is_empty() {
+                                        Some(self.anim.selected_idx.min(self.library.items.len() - 1))
+                                    } else {
+                                        None
+                                    }
+                                }
+                            }
+                        } else {
+                            None
+                        };
+
+                        if candidate != self.preview.candidate_idx {
+                            if self.preview.active_idx != candidate {
+                                self.stop_preview();
+                            }
+                            self.preview.candidate_idx = candidate;
+                            self.preview.candidate_since = now;
+                            self.preview.finished_idx = None;
+                        }
+
+                        if let Some(cidx) = self.preview.candidate_idx {
+                            if self.preview.active_idx.is_none()
+                                && self.preview.finished_idx != Some(cidx)
+                                && now.duration_since(self.preview.candidate_since)
+                                    >= Duration::from_millis(300)
+                            {
+                                if let Some(item) = self.library.items.get(cidx).cloned() {
+                                    if let Some(ref mpv) = self.mpv {
+                                        if mpv.load_file(&item.path, None).is_ok() {
+                                            self.preview.active_idx = Some(cidx);
+                                            self.preview.started_at = Some(now);
+                                            self.preview.has_video_frame = false;
+                                        } else {
+                                            self.preview.finished_idx = Some(cidx);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if let (Some(aidx), Some(started)) =
+                            (self.preview.active_idx, self.preview.started_at)
+                        {
+                            let dur_limit = Duration::from_secs(
+                                self.config.preview_duration_secs.max(1) as u64,
+                            );
+                            let elapsed_prev = now.duration_since(started);
+                            if elapsed_prev >= dur_limit
+                                || (elapsed_prev > Duration::from_millis(500) && snap.eof_reached)
+                            {
+                                self.stop_preview();
+                                self.preview.finished_idx = Some(aidx);
+                            } else if self
+                                .library
+                                .items
+                                .get(aidx)
+                                .map(|it| it.kind == MediaKind::Video)
+                                .unwrap_or(false)
+                            {
+                                if let Some(cur_sz) = self.window.as_ref().map(|w| w.inner_size()) {
+                                    self.sync_zero_copy_ring(cur_sz.width, cur_sz.height);
+                                }
                             }
                         }
                     }
@@ -1466,15 +1628,27 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         .map(|it| it.kind == MediaKind::Audio)
                         .unwrap_or(false)
                         || (!playback.has_video && playback.duration > 0.1));
+                let preview_is_video = self.anim.page == AppPage::Home
+                    && self
+                        .preview
+                        .active_idx
+                        .and_then(|i| self.library.items.get(i))
+                        .map(|it| it.kind == MediaKind::Video)
+                        .unwrap_or(false);
+                let want_video_upload = (self.anim.page == AppPage::Playing && !is_audio_only)
+                    || preview_is_video;
 
                 let mut zero_copy_mode = false;
-                if !is_audio_only {
+                if want_video_upload {
                     if let Some(ref mpv) = self.mpv {
                         let cur_gen = mpv.frame_generation();
                         if mpv.is_zero_copy() {
                             if mpv.zero_copy_has_frame() {
                                 zero_copy_mode = true;
                                 renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
+                                if preview_is_video {
+                                    self.preview.has_video_frame = true;
+                                }
                             }
                             if cur_gen != self.last_uploaded_gen {
                                 self.last_uploaded_gen = cur_gen;
@@ -1490,14 +1664,22 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                                 );
                                 self.live_video_colors = Some((vf.primary_rgb, vf.secondary_rgb));
                                 self.last_uploaded_gen = vf.generation;
+                                if preview_is_video {
+                                    self.preview.has_video_frame = true;
+                                }
                             }
                         }
                     }
                 }
 
-                // Drive turntable spin velocity via spring on pure-audio play/pause
-                if self.anim.page == AppPage::Playing && is_audio_only {
+                // Drive turntable spin velocity via spring on pure-audio play/pause OR Home preview
+                let spin_for_preview = self.anim.page == AppPage::Home
+                    && self.preview.active_idx.is_some()
+                    && (self.anim.home_style == HomeStyle::VinylFlow || !preview_is_video);
+                if (self.anim.page == AppPage::Playing && is_audio_only) || spin_for_preview {
                     let target_vel = if !playback.paused && !playback.eof_reached {
+                        0.85
+                    } else if spin_for_preview {
                         0.85
                     } else {
                         0.0
@@ -1594,6 +1776,15 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 let dpi = win.scale_factor() as f32;
                 let is_fs = win.fullscreen().is_some() || win.is_maximized();
 
+                let preview_video_idx = if self.anim.page == AppPage::Home
+                    && preview_is_video
+                    && self.preview.has_video_frame
+                {
+                    self.preview.active_idx
+                } else {
+                    None
+                };
+
                 let built = build_ui_frame(
                     sz.width as f32,
                     sz.height as f32,
@@ -1604,6 +1795,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     &self.library.items,
                     &playback,
                     self.active_play_idx,
+                    preview_video_idx,
                 );
 
                 self.seek_bar_rect = built
@@ -1627,7 +1819,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     sweep: active_sweep,
                     content_clip_y: built.content_clip_y,
                     is_video_mode: self.anim.page == AppPage::Playing && !is_audio_only,
-                    zero_copy_video: zero_copy_mode && !is_audio_only,
+                    zero_copy_video: zero_copy_mode
+                        && ((self.anim.page == AppPage::Playing && !is_audio_only)
+                            || (self.anim.page == AppPage::Home && preview_video_idx.is_some())),
                     video_rect: built.video_rect,
                     video_corner_radius: built.video_corner_radius,
                     primary_color: self.anim.ambient_primary.value(),
@@ -1665,18 +1859,22 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let need_tick =
-            self.anim.page == AppPage::Playing || self.library.pending_thumb_count() > 0;
+        let preview_pending =
+            self.preview.candidate_idx.is_some() || self.preview.active_idx.is_some();
+        let need_tick = self.anim.page == AppPage::Playing
+            || self.library.pending_thumb_count() > 0
+            || preview_pending;
+        let tick_ms = if preview_pending { 100 } else { 250 };
         let mut wake_at: Option<Instant> = None;
 
         if need_tick {
-            let next_tick = self.last_fallback_tick + Duration::from_millis(250);
+            let next_tick = self.last_fallback_tick + Duration::from_millis(tick_ms);
             if now >= next_tick {
                 self.last_fallback_tick = now;
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
-                wake_at = Some(now + Duration::from_millis(250));
+                wake_at = Some(now + Duration::from_millis(tick_ms));
             } else {
                 wake_at = Some(next_tick);
             }
