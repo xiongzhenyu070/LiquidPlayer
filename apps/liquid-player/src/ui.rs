@@ -396,7 +396,6 @@ struct ThemePalette {
     text_primary: [u8; 3],
     text_secondary: [u8; 3],
     text_on_accent: [u8; 3],
-    badge_tint: [f32; 4],
     badge_text: [u8; 3],
     is_native: bool,
     is_light: bool,
@@ -417,7 +416,6 @@ fn theme_palette(theme: GlassTheme, scheme: ColorScheme) -> ThemePalette {
             text_primary: [246, 250, 255],
             text_secondary: [184, 202, 226],
             text_on_accent: [255, 255, 255],
-            badge_tint: [0.92, 0.96, 1.0, 0.14],
             badge_text: [236, 242, 252],
             is_native: true,
             is_light: false,
@@ -435,7 +433,6 @@ fn theme_palette(theme: GlassTheme, scheme: ColorScheme) -> ThemePalette {
             text_primary: [24, 30, 42],
             text_secondary: [86, 98, 118],
             text_on_accent: [20, 44, 92],
-            badge_tint: [0.94, 0.97, 1.0, 0.48],
             badge_text: [32, 46, 70],
             is_native: true,
             is_light: true,
@@ -453,7 +450,6 @@ fn theme_palette(theme: GlassTheme, scheme: ColorScheme) -> ThemePalette {
             text_primary: [246, 250, 255],
             text_secondary: [188, 206, 232],
             text_on_accent: [255, 255, 255],
-            badge_tint: [0.24, 0.62, 0.98, 0.24],
             badge_text: [185, 228, 255],
             is_native: false,
             is_light: false,
@@ -471,7 +467,6 @@ fn theme_palette(theme: GlassTheme, scheme: ColorScheme) -> ThemePalette {
             text_primary: [24, 34, 54],
             text_secondary: [78, 96, 128],
             text_on_accent: [255, 255, 255],
-            badge_tint: [0.76, 0.88, 1.0, 0.48],
             badge_text: [28, 66, 122],
             is_native: false,
             is_light: true,
@@ -670,34 +665,6 @@ pub fn build_ui_frame(
                 color: [tp[0], tp[1], tp[2], (255.0 * chrome_alpha) as u8],
                 bold: true,
                 centered: false,
-                clip_bounds: None,
-            });
-
-            // Subtle refresh rate badge pill
-            let badge_rect = Rect::new(
-                top_bar_rect.x + 132.0 * s,
-                top_bar_rect.y + 13.0 * s,
-                96.0 * s,
-                24.0 * s,
-            );
-            let mut badge = GlassPanel::capsule(badge_rect, 12.0 * s);
-            badge.layer = UiLayer::Overlay;
-            badge.opacity = chrome_alpha * 0.9;
-            badge.shadow = 0.2;
-            badge.tint_rgba = pal.badge_tint;
-            panels.push(badge);
-            labels.push(TextLabel {
-                layer: UiLayer::Overlay,
-                text: "液态玻璃 · 120Hz".to_string(),
-                x: badge_rect.x,
-                y: badge_rect.y + 4.0 * s,
-                max_w: badge_rect.w,
-                max_h: badge_rect.h,
-                font_size: 11.0 * s,
-                line_height: 15.0 * s,
-                color: [pal.badge_text[0], pal.badge_text[1], pal.badge_text[2], (245.0 * chrome_alpha) as u8],
-                bold: true,
-                centered: true,
                 clip_bounds: None,
             });
         } else {
