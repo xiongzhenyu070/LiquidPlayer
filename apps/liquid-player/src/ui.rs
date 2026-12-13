@@ -69,6 +69,7 @@ pub struct UiAnimator {
     pub page: AppPage,
     pub home_style: HomeStyle,
     pub theme: GlassTheme,
+    pub theme_morph: Spring,      // 0.0 = LiquidNative, 1.0 = Candy
     pub color_scheme: ColorScheme,
     pub scheme_morph: Spring,     // 0.0 = Dark, 1.0 = Light
     pub mode_switch: Spring,      // 0.0 = Efficiency, 1.0 = VinylFlow
@@ -101,6 +102,7 @@ impl UiAnimator {
             page: AppPage::Home,
             home_style: HomeStyle::Efficiency,
             theme: GlassTheme::LiquidNative,
+            theme_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             color_scheme: ColorScheme::Dark,
             scheme_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             mode_switch: Spring::new(0.0, SpringConfig::BOUNCY),
@@ -149,6 +151,11 @@ impl UiAnimator {
             GlassTheme::LiquidNative => GlassTheme::Candy,
             GlassTheme::Candy => GlassTheme::LiquidNative,
         };
+        self.theme_morph.set_target(match self.theme {
+            GlassTheme::LiquidNative => 0.0,
+            GlassTheme::Candy => 1.0,
+        });
+        self.theme_morph.impulse(2.4);
         self.theme
     }
 
@@ -208,6 +215,10 @@ impl UiAnimator {
         }
         if !self.scheme_morph.is_settled(1e-3) {
             self.scheme_morph.step(dt);
+            animating = true;
+        }
+        if !self.theme_morph.is_settled(1e-3) {
+            self.theme_morph.step(dt);
             animating = true;
         }
         if !self.chrome_reveal.is_settled(1e-3) {
@@ -668,7 +679,7 @@ pub fn build_ui_frame(
             } else {
                 ((badge_str.chars().count() as f32) * 7.2 + 24.0).clamp(110.0, 290.0) * s
             };
-            let right_controls_reserve = 298.0 * s + badge_w;
+            let right_controls_reserve = 346.0 * s + badge_w;
             let max_title_w = (top_bar_rect.w - right_controls_reserve - 120.0 * s).max(80.0 * s);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
@@ -691,7 +702,7 @@ pub fn build_ui_frame(
             });
 
             if !badge_str.is_empty() && top_bar_rect.w > 680.0 * s {
-                let badge_x = top_bar_rect.x + top_bar_rect.w - 296.0 * s - badge_w;
+                let badge_x = top_bar_rect.x + top_bar_rect.w - 344.0 * s - badge_w;
                 let badge_rect = Rect::new(badge_x, top_bar_rect.y + 12.0 * s, badge_w, 26.0 * s);
                 let mut b_panel = GlassPanel::capsule(badge_rect, 13.0 * s);
                 b_panel.layer = UiLayer::Overlay;
@@ -845,34 +856,83 @@ pub fn build_ui_frame(
             cursor_right -= 5.0 * s;
         }
 
-        // Theme toggle capsule pill
-        let theme_w = 62.0 * s;
-        cursor_right -= theme_w + 2.0 * s;
-        let theme_r = Rect::new(cursor_right, btn_y, theme_w, btn_sz);
-        let hv = anim.hover_val(WidgetId::TopThemeToggle);
-        let pv = anim.press_val(WidgetId::TopThemeToggle);
-        let mut tp_panel = GlassPanel::capsule(theme_r, btn_sz * 0.5);
-        tp_panel.layer = UiLayer::Overlay;
-        tp_panel.opacity = chrome_alpha;
-        tp_panel.hover = hv;
-        tp_panel.press = pv;
-        tp_panel.shadow = 0.25;
-        tp_panel.tint_rgba = pal.button;
-        panels.push(tp_panel);
+        // Dual-segment liquid glass switch: [原生 | 糖果]
+        let sw_h = 28.0 * s;
+        let sw_y = top_bar_rect.y + 11.0 * s;
+        let theme_w = 84.0 * s;
+        cursor_right -= theme_w + 3.0 * s;
+        let theme_r = Rect::new(cursor_right, sw_y, theme_w, sw_h);
+        let thv = anim.hover_val(WidgetId::TopThemeToggle);
+        let tpv = anim.press_val(WidgetId::TopThemeToggle);
+        let mut theme_track = GlassPanel::capsule(theme_r, sw_h * 0.5);
+        theme_track.layer = UiLayer::Overlay;
+        theme_track.opacity = chrome_alpha;
+        theme_track.hover = thv;
+        theme_track.press = tpv;
+        theme_track.shadow = 0.20;
+        theme_track.tint_rgba = pal.switch_track;
+        panels.push(theme_track);
+
+        let th_slide = anim.theme_morph.value.clamp(0.0, 1.0);
+        let th_half = (theme_w - 4.0 * s) * 0.5;
+        let th_thumb_r = Rect::new(
+            theme_r.x + 2.0 * s + th_half * th_slide,
+            theme_r.y + 2.0 * s,
+            th_half,
+            sw_h - 4.0 * s,
+        );
+        let mut th_thumb = GlassPanel::capsule(th_thumb_r, (sw_h - 4.0 * s) * 0.5);
+        th_thumb.layer = UiLayer::Overlay;
+        th_thumb.opacity = chrome_alpha;
+        th_thumb.ior_strength = 1.25;
+        th_thumb.shadow = 0.35;
+        th_thumb.glow = if anim.theme == GlassTheme::Candy {
+            0.45
+        } else {
+            pal.accent_glow
+        };
+        th_thumb.tint_rgba = if anim.theme == GlassTheme::Candy {
+            [0.38, 0.62, 1.0, 0.42]
+        } else {
+            pal.accent_pill
+        };
+        panels.push(th_thumb);
+
+        let th_left_r = Rect::new(theme_r.x + 2.0 * s, theme_r.y, th_half, sw_h);
+        let th_right_r = Rect::new(theme_r.x + 2.0 * s + th_half, theme_r.y, th_half, sw_h);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: match anim.theme {
-                GlassTheme::LiquidNative => "原生玻璃".to_string(),
-                GlassTheme::Candy => "糖果风味".to_string(),
-            },
-            x: theme_r.x,
-            y: theme_r.y + 7.0 * s,
-            max_w: theme_r.w,
-            max_h: theme_r.h,
+            text: "原生".to_string(),
+            x: th_left_r.x,
+            y: th_left_r.y + 6.0 * s,
+            max_w: th_left_r.w,
+            max_h: th_left_r.h,
             font_size: 11.0 * s,
             line_height: 15.0 * s,
-            color: [tp[0], tp[1], tp[2], (245.0 * chrome_alpha) as u8],
-            bold: true,
+            color: if anim.theme == GlassTheme::LiquidNative {
+                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * chrome_alpha) as u8]
+            } else {
+                [ts[0], ts[1], ts[2], (225.0 * chrome_alpha) as u8]
+            },
+            bold: anim.theme == GlassTheme::LiquidNative,
+            centered: true,
+            clip_bounds: None,
+        });
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: "糖果".to_string(),
+            x: th_right_r.x,
+            y: th_right_r.y + 6.0 * s,
+            max_w: th_right_r.w,
+            max_h: th_right_r.h,
+            font_size: 11.0 * s,
+            line_height: 15.0 * s,
+            color: if anim.theme == GlassTheme::Candy {
+                [255, 255, 255, (255.0 * chrome_alpha) as u8]
+            } else {
+                [ts[0], ts[1], ts[2], (225.0 * chrome_alpha) as u8]
+            },
+            bold: anim.theme == GlassTheme::Candy,
             centered: true,
             clip_bounds: None,
         });
@@ -881,27 +941,56 @@ pub fn build_ui_frame(
             rect: theme_r,
         });
 
-        // Day/Night scheme toggle button (Sun / Moon with spring morph)
-        cursor_right -= btn_sz + 5.0 * s;
-        let scheme_r = Rect::new(cursor_right, btn_y, btn_sz, btn_sz);
+        // iOS-style liquid glass Day/Night sliding switch (Moon on left <-> Sun on right)
+        let scheme_w = 54.0 * s;
+        cursor_right -= scheme_w + 6.0 * s;
+        let scheme_r = Rect::new(cursor_right, sw_y, scheme_w, sw_h);
         let shv = anim.hover_val(WidgetId::TopSchemeToggle);
         let spv = anim.press_val(WidgetId::TopSchemeToggle);
         let morph = anim.scheme_morph.value.clamp(0.0, 1.0);
         let morph_bump = 1.0 - (morph * 2.0 - 1.0).abs();
-        let mut sp_panel = GlassPanel::capsule(scheme_r, btn_sz * 0.5);
-        sp_panel.layer = UiLayer::Overlay;
-        sp_panel.opacity = chrome_alpha;
-        sp_panel.hover = shv;
-        sp_panel.press = spv;
-        sp_panel.shadow = 0.25;
-        sp_panel.tint_rgba = pal.button;
-        sp_panel.icon = if morph > 0.5 {
+
+        let mut scheme_track = GlassPanel::capsule(scheme_r, sw_h * 0.5);
+        scheme_track.layer = UiLayer::Overlay;
+        scheme_track.opacity = chrome_alpha;
+        scheme_track.hover = shv;
+        scheme_track.press = spv;
+        scheme_track.shadow = 0.20;
+        scheme_track.tint_rgba = if anim.color_scheme == ColorScheme::Light {
+            [0.52, 0.78, 1.0, 0.36]
+        } else {
+            pal.switch_track
+        };
+        panels.push(scheme_track);
+
+        let knob_sz = 24.0 * s;
+        let knob_travel = scheme_w - knob_sz - 4.0 * s;
+        let knob_r = Rect::new(
+            scheme_r.x + 2.0 * s + knob_travel * morph,
+            scheme_r.y + 2.0 * s,
+            knob_sz,
+            knob_sz,
+        );
+        let mut scheme_knob = GlassPanel::capsule(knob_r, knob_sz * 0.5);
+        scheme_knob.layer = UiLayer::Overlay;
+        scheme_knob.opacity = chrome_alpha;
+        scheme_knob.hover = shv;
+        scheme_knob.press = spv;
+        scheme_knob.ior_strength = 1.25;
+        scheme_knob.shadow = 0.38;
+        scheme_knob.glow = 0.14 + morph_bump * 0.25;
+        scheme_knob.tint_rgba = if anim.color_scheme == ColorScheme::Light {
+            [1.0, 0.98, 0.92, 0.65]
+        } else {
+            pal.accent_pill
+        };
+        scheme_knob.icon = if morph > 0.5 {
             IconId::Sun
         } else {
             IconId::Moon
         };
-        sp_panel.icon_scale = 0.44 + morph_bump * 0.14;
-        panels.push(sp_panel);
+        scheme_knob.icon_scale = 0.46 + morph_bump * 0.14;
+        panels.push(scheme_knob);
         hits.push(HitRegion {
             id: WidgetId::TopSchemeToggle,
             rect: scheme_r,
