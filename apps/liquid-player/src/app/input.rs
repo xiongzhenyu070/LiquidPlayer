@@ -1,0 +1,371 @@
+use super::{LiquidPlayerApp, SPEED_PRESETS};
+use crate::ui::{AppPage, HomeStyle, WidgetId};
+use liquid_glass::hit_test_resize_border;
+use mpv_bridge::MpvAvOptions;
+use winit::event_loop::ActiveEventLoop;
+use winit::window::{CursorIcon, ResizeDirection};
+
+impl LiquidPlayerApp {
+    pub(super) fn handle_widget_click(&mut self, id: WidgetId, event_loop: &ActiveEventLoop) {
+        self.anim.pulse_press(id);
+        match id {
+            WidgetId::TopModeEfficiency => {
+                self.anim.set_home_style(HomeStyle::Efficiency);
+            }
+            WidgetId::TopModeVinyl => {
+                self.anim.set_home_style(HomeStyle::VinylFlow);
+            }
+            WidgetId::TopSchemeToggle => {
+                self.apply_scheme_toggle(WidgetId::TopSchemeToggle);
+            }
+            WidgetId::TopThemeToggle => {
+                self.apply_theme_toggle(WidgetId::TopThemeToggle);
+            }
+            WidgetId::TopSettingsToggle => {
+                self.anim.set_settings_open(!self.anim.settings_open);
+            }
+            WidgetId::SettingsBackdrop | WidgetId::SettingsClose => {
+                self.anim.set_settings_open(false);
+            }
+            WidgetId::SettingsCardBody => {}
+            WidgetId::SettingsTabGeneral => {
+                self.anim.set_settings_tab(0);
+            }
+            WidgetId::SettingsTabAbout => {
+                self.anim.set_settings_tab(1);
+            }
+            WidgetId::SetToggleScheme => {
+                self.apply_scheme_toggle(WidgetId::SetToggleScheme);
+            }
+            WidgetId::SetToggleTheme => {
+                self.apply_theme_toggle(WidgetId::SetToggleTheme);
+            }
+            WidgetId::SetToggleWave => {
+                self.config.wave_transition = !self.config.wave_transition;
+                self.config.save();
+                self.anim.show_toast(if self.config.wave_transition {
+                    "已开启切换波浪动效"
+                } else {
+                    "已关闭切换波浪动效"
+                });
+            }
+            WidgetId::SetTogglePreview => {
+                self.config.preview_enabled = !self.config.preview_enabled;
+                self.config.save();
+                self.anim.show_toast(if self.config.preview_enabled {
+                    "已开启预选自动预览"
+                } else {
+                    "已关闭预选自动预览"
+                });
+            }
+            WidgetId::SetCyclePreviewDur => {
+                let sec = self.config.cycle_preview_duration();
+                self.config.save();
+                self.anim.show_toast(format!("预览时长：{sec} 秒"));
+            }
+            WidgetId::SetToggleResume => {
+                self.config.resume_playback = !self.config.resume_playback;
+                self.config.save();
+                self.anim.show_toast(if self.config.resume_playback {
+                    "已开启断点续播"
+                } else {
+                    "已关闭断点续播"
+                });
+            }
+            WidgetId::SetToggleRememberVol => {
+                self.config.remember_volume = !self.config.remember_volume;
+                if self.config.remember_volume {
+                    if let Some(ref mpv) = self.mpv {
+                        self.config.saved_volume = mpv.state_snapshot().volume;
+                    }
+                }
+                self.config.save();
+                self.anim.show_toast(if self.config.remember_volume {
+                    "已开启记住音量"
+                } else {
+                    "已关闭记住音量"
+                });
+            }
+            WidgetId::SetToggleDefaultHome => {
+                if self.config.default_home_style == "vinyl" {
+                    self.config.default_home_style = "efficiency".to_string();
+                    self.anim.set_home_style(HomeStyle::Efficiency);
+                    self.anim.show_toast("默认视图：效率网格");
+                } else {
+                    self.config.default_home_style = "vinyl".to_string();
+                    self.anim.set_home_style(HomeStyle::VinylFlow);
+                    self.anim.show_toast("默认视图：唱片氛围");
+                }
+                self.config.save();
+            }
+            WidgetId::SetGlassQuality(q_idx) => {
+                let (val, label) = match q_idx {
+                    1 => ("frosted", "质感：柔和磨砂"),
+                    2 => ("lite", "质感：精简省电"),
+                    _ => ("liquid", "质感：满血液态"),
+                };
+                self.config.glass_quality = val.to_string();
+                self.config.save();
+                self.anim.show_toast(label);
+            }
+            WidgetId::SetTogglePassthrough => {
+                self.config.audio_passthrough = !self.config.audio_passthrough;
+                self.config.save();
+                if let Some(ref mpv) = self.mpv {
+                    mpv.apply_av_options(MpvAvOptions {
+                        audio_passthrough: self.config.audio_passthrough,
+                        audio_exclusive: self.config.audio_exclusive,
+                        hdr_compute_peak: self.config.hdr_compute_peak,
+                        hdr_output: self.config.hdr_output,
+                    });
+                }
+                self.anim.show_toast(if self.config.audio_passthrough {
+                    "已开启：音频源码直通"
+                } else {
+                    "已关闭：音频源码直通"
+                });
+            }
+            WidgetId::SetToggleExclusive => {
+                self.config.audio_exclusive = !self.config.audio_exclusive;
+                self.config.save();
+                if let Some(ref mpv) = self.mpv {
+                    mpv.apply_av_options(MpvAvOptions {
+                        audio_passthrough: self.config.audio_passthrough,
+                        audio_exclusive: self.config.audio_exclusive,
+                        hdr_compute_peak: self.config.hdr_compute_peak,
+                        hdr_output: self.config.hdr_output,
+                    });
+                }
+                self.anim.show_toast(if self.config.audio_exclusive {
+                    "已开启：WASAPI 独占音频"
+                } else {
+                    "已关闭：WASAPI 独占音频"
+                });
+            }
+            WidgetId::SetToggleHdrPeak => {
+                self.config.hdr_compute_peak = !self.config.hdr_compute_peak;
+                self.config.save();
+                if let Some(ref mpv) = self.mpv {
+                    mpv.apply_av_options(MpvAvOptions {
+                        audio_passthrough: self.config.audio_passthrough,
+                        audio_exclusive: self.config.audio_exclusive,
+                        hdr_compute_peak: self.config.hdr_compute_peak,
+                        hdr_output: self.config.hdr_output,
+                    });
+                }
+                self.anim.show_toast(if self.config.hdr_compute_peak {
+                    "已开启：HDR 动态峰值计算"
+                } else {
+                    "已关闭：HDR 动态峰值计算"
+                });
+            }
+            WidgetId::SetToggleHdrOutput => {
+                self.config.hdr_output = !self.config.hdr_output;
+                self.config.save();
+                self.anim.show_toast(if self.config.hdr_output {
+                    "已开启真 HDR 直出（重启生效）"
+                } else {
+                    "已关闭真 HDR 直出（重启生效）"
+                });
+            }
+            WidgetId::TopBackHome => {
+                self.save_current_progress();
+                if let Some(ref mpv) = self.mpv {
+                    mpv.stop_to_home();
+                }
+                if let Some(ref mut renderer) = self.renderer {
+                    renderer.clear_zero_copy_ring();
+                }
+                self.zero_copy_dims = (0, 0);
+                self.reset_video_ring_state();
+                self.anim.page = AppPage::Home;
+                self.anim.chrome_reveal.set_target(1.0);
+                if let Some(ref w) = self.window {
+                    if w.fullscreen().is_some() {
+                        w.set_fullscreen(None);
+                    }
+                    w.set_cursor_visible(true);
+                    w.set_title("LiquidPlayer");
+                }
+            }
+            WidgetId::TopOpenFile | WidgetId::HeroOpenVideo => {
+                self.trigger_open_file_dialog();
+            }
+            WidgetId::HeroOpenFolder => {
+                self.trigger_open_folder_dialog();
+            }
+            WidgetId::TopPlaylistToggle => {
+                self.anim.drawer_open = !self.anim.drawer_open;
+                self.anim
+                    .drawer_reveal
+                    .set_target(if self.anim.drawer_open { 1.0 } else { 0.0 });
+            }
+            WidgetId::WinMinimize => {
+                if let Some(ref w) = self.window {
+                    w.set_minimized(true);
+                }
+            }
+            WidgetId::WinMaximize => {
+                if let Some(ref w) = self.window {
+                    if w.fullscreen().is_some() {
+                        w.set_fullscreen(None);
+                    } else {
+                        w.set_maximized(!w.is_maximized());
+                    }
+                    crate::window_fx::apply_window_rounding(w, 16.0);
+                }
+            }
+            WidgetId::WinClose => {
+                self.save_current_progress();
+                self.persist_volume_if_needed();
+                self.library.save();
+                event_loop.exit();
+            }
+            WidgetId::GridCard(idx) | WidgetId::DrawerItem(idx) => {
+                self.play_library_index(idx);
+            }
+            WidgetId::VinylCard(idx) => {
+                let count = self.library.items.len();
+                if idx == self.anim.selected_idx
+                    && (self.anim.carousel_pos.value - idx as f32).abs() < 0.25
+                {
+                    self.play_library_index(idx);
+                } else {
+                    self.anim.select_carousel(idx, count);
+                }
+            }
+            WidgetId::VinylPlayCurrent => {
+                let idx = self.anim.selected_idx;
+                self.play_library_index(idx);
+            }
+            WidgetId::PlayToggle => {
+                if let Some(ref mpv) = self.mpv {
+                    mpv.toggle_pause();
+                }
+            }
+            WidgetId::PrevTrack => {
+                self.play_adjacent(-1);
+            }
+            WidgetId::NextTrack => {
+                self.play_adjacent(1);
+            }
+            WidgetId::MuteToggle => {
+                if let Some(ref mpv) = self.mpv {
+                    mpv.toggle_mute();
+                    let st = mpv.state_snapshot();
+                    self.anim.show_toast(if !st.muted { "已静音" } else { "取消静音" });
+                }
+            }
+            WidgetId::SpeedCycle => {
+                if let Some(ref mpv) = self.mpv {
+                    let cur = mpv.state_snapshot().speed;
+                    let pos = SPEED_PRESETS
+                        .iter()
+                        .position(|&x| (x - cur).abs() < 0.08)
+                        .unwrap_or(2);
+                    let next_sp = SPEED_PRESETS[(pos + 1) % SPEED_PRESETS.len()];
+                    mpv.set_speed(next_sp);
+                    self.anim.show_toast(format!("倍速 {next_sp}x"));
+                }
+            }
+            WidgetId::AudioTrackCycle => {
+                if let Some(ref mpv) = self.mpv {
+                    let aid = mpv.cycle_audio_track();
+                    self.anim.show_toast(format!("音轨: {aid}"));
+                }
+            }
+            WidgetId::SubTrackCycle => {
+                if let Some(ref mpv) = self.mpv {
+                    let sid = mpv.cycle_subtitle_track();
+                    self.anim.show_toast(format!("字幕: {sid}"));
+                }
+            }
+            WidgetId::FullscreenToggle => {
+                self.toggle_fullscreen();
+            }
+            WidgetId::SeekBar | WidgetId::VolumeBar => {}
+        }
+    }
+
+
+    pub(super) fn update_seek_from_mouse(&mut self, commit: bool) {
+        let Some(r) = self.seek_bar_rect else {
+            return;
+        };
+        let ratio = ((self.mouse_pos[0] - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+        let delta = ratio - self.anim.seek_preview_ratio;
+        self.anim.seek_vel_x = (self.anim.seek_vel_x * 0.5 + delta * 18.0).clamp(-1.0, 1.0);
+        self.anim.seek_preview_ratio = ratio;
+        if commit {
+            if let Some(ref mpv) = self.mpv {
+                let dur = mpv.state_snapshot().duration;
+                if dur > 0.1 {
+                    mpv.seek_absolute((ratio as f64) * dur);
+                }
+            }
+        }
+    }
+
+    pub(super) fn update_volume_from_mouse(&mut self) {
+        let Some(r) = self.vol_bar_rect else {
+            return;
+        };
+        let ratio = ((self.mouse_pos[0] - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
+        if let Some(ref mpv) = self.mpv {
+            let old_ratio = (mpv.state_snapshot().volume / 100.0) as f32;
+            self.anim.vol_vel_x = (self.anim.vol_vel_x * 0.5 + (ratio - old_ratio) * 14.0).clamp(-1.0, 1.0);
+            let vol = (ratio as f64) * 100.0;
+            mpv.set_volume(vol);
+        }
+    }
+
+
+    pub(super) fn hit_test_widget(&self, px: f32, py: f32) -> Option<WidgetId> {
+        let ui = self.last_ui.as_ref()?;
+        ui.hits
+            .iter()
+            .rev()
+            .find(|h| h.rect.contains(px, py))
+            .map(|h| h.id)
+    }
+
+    pub(super) fn sync_cursor_icon(&self) {
+        let Some(ref win) = self.window else {
+            return;
+        };
+        if win.fullscreen().is_none() && !win.is_maximized() {
+            let sz = win.inner_size();
+            let border = (7.0 * win.scale_factor() as f32).max(6.0);
+            if let Some(dir) = hit_test_resize_border(
+                sz.width as f32,
+                sz.height as f32,
+                self.mouse_pos[0],
+                self.mouse_pos[1],
+                border,
+            ) {
+                let icon = match dir {
+                    ResizeDirection::East | ResizeDirection::West => CursorIcon::EwResize,
+                    ResizeDirection::North | ResizeDirection::South => CursorIcon::NsResize,
+                    ResizeDirection::NorthEast | ResizeDirection::SouthWest => {
+                        CursorIcon::NeswResize
+                    }
+                    ResizeDirection::NorthWest | ResizeDirection::SouthEast => {
+                        CursorIcon::NwseResize
+                    }
+                };
+                win.set_cursor(icon);
+                return;
+            }
+        }
+
+        if self.hovered_widget.is_some()
+            || self.anim.dragging_seek
+            || self.anim.dragging_volume
+            || self.anim.dragging_carousel
+        {
+            win.set_cursor(CursorIcon::Pointer);
+        } else {
+            win.set_cursor(CursorIcon::Default);
+        }
+    }
+}

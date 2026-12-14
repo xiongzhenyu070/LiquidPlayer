@@ -1,12 +1,41 @@
 use winit::window::Window;
 
 #[cfg(target_os = "windows")]
+pub fn apply_window_theme(window: &Window, is_dark: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(win32.hwnd.get() as *mut std::ffi::c_void);
+    let val: u32 = if is_dark { 1 } else { 0 };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &val as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_window_theme(_window: &Window, _is_dark: bool) {}
+
+#[cfg(target_os = "windows")]
 pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+    use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CAPTION,
     };
@@ -22,6 +51,14 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     let rounded = !window.is_maximized() && window.fullscreen().is_none();
 
     unsafe {
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
         // Windows 11 supports DWMWA_WINDOW_CORNER_PREFERENCE natively without SetWindowRgn;
         // calling SetWindowRgn on Win11 disables DWM non-client styling and triggers classic XP caption buttons.
         let pref = if rounded {
@@ -29,6 +66,13 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         } else {
             DWMWCP_DONOTROUND.0 as u32
         };
+        let backdrop = DWMSBT_TRANSIENTWINDOW.0 as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
         if DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,

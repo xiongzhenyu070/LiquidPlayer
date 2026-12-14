@@ -169,16 +169,31 @@ impl D3D11Interop {
     }
 
     /// Allocates a private non-shared render target (`render_tex`) + 3 shared NT-handle textures in GPU VRAM.
-    /// Prefers `R10G10B10A2_UNORM` (10-bit lossless color at 32-bit/px bandwidth) with graceful fallback.
-    pub fn allocate_shared_ring(&self, width: u32, height: u32) -> Result<SharedD3D11Ring, String> {
+    /// Prefers `Rgba16Float` when `prefer_hdr` is set, otherwise `R10G10B10A2_UNORM` (10-bit lossless at 32-bit/px) with graceful fallback.
+    pub fn allocate_shared_ring(
+        &self,
+        width: u32,
+        height: u32,
+        prefer_hdr: bool,
+    ) -> Result<SharedD3D11Ring, String> {
         let w = width.clamp(64, 7680);
         let h = height.clamp(64, 4320);
 
-        for fmt in [
-            SharedPixelFormat::Rgb10A2Unorm,
-            SharedPixelFormat::Rgba16Float,
-            SharedPixelFormat::Rgba8Unorm,
-        ] {
+        let order = if prefer_hdr {
+            [
+                SharedPixelFormat::Rgba16Float,
+                SharedPixelFormat::Rgb10A2Unorm,
+                SharedPixelFormat::Rgba8Unorm,
+            ]
+        } else {
+            [
+                SharedPixelFormat::Rgb10A2Unorm,
+                SharedPixelFormat::Rgba16Float,
+                SharedPixelFormat::Rgba8Unorm,
+            ]
+        };
+
+        for fmt in order {
             if let Ok(ring) = self.try_alloc_format(w, h, fmt) {
                 return Ok(ring);
             }

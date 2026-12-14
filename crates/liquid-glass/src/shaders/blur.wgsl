@@ -38,23 +38,6 @@ fn fs_downsample(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fs_upsample(in: VsOut) -> @location(0) vec4<f32> {
-    let hp = u_blur.texel_size * (0.5 + u_blur.offset);
-    var sum = vec4<f32>(0.0);
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(-hp.x * 2.0, 0.0));
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(-hp.x, hp.y)) * 2.0;
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(0.0, hp.y * 2.0));
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(hp.x, hp.y)) * 2.0;
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(hp.x * 2.0, 0.0));
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(hp.x, -hp.y)) * 2.0;
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(0.0, -hp.y * 2.0));
-    sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(-hp.x, -hp.y)) * 2.0;
-    let rgb = (sum / 12.0).rgb;
-    return vec4<f32>(rgb, 1.0);
-}
-
-@fragment
 fn fs_passthrough(in: VsOut) -> @location(0) vec4<f32> {
-    let rgb = textureSample(src_tex, src_sampler, in.uv).rgb;
-    return vec4<f32>(rgb, 1.0);
+    return textureSample(src_tex, src_sampler, in.uv);
 }

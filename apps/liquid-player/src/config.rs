@@ -16,6 +16,11 @@ pub struct AppConfig {
     pub remember_volume: bool,
     pub saved_volume: f64,
     pub default_home_style: String,
+    pub glass_quality: String,   // "liquid" | "frosted" | "lite"
+    pub audio_passthrough: bool, // 杜比全景声/次时代音频源码直通
+    pub audio_exclusive: bool,   // WASAPI 独占模式
+    pub hdr_compute_peak: bool,  // HDR->SDR 动态峰值亮度计算
+    pub hdr_output: bool,        // 实验性真 HDR 显示器直出（不支持时自动回退 SDR）
 }
 
 impl Default for AppConfig {
@@ -30,6 +35,11 @@ impl Default for AppConfig {
             remember_volume: true,
             saved_volume: 85.0,
             default_home_style: "efficiency".to_string(),
+            glass_quality: "liquid".to_string(),
+            audio_passthrough: false,
+            audio_exclusive: false,
+            hdr_compute_peak: false,
+            hdr_output: false,
         }
     }
 }
@@ -115,6 +125,14 @@ impl AppConfig {
         };
         self.preview_duration_secs
     }
+
+    pub fn glass_clarity(&self) -> f32 {
+        match self.glass_quality.as_str() {
+            "frosted" => 0.5,
+            "lite" => 0.0,
+            _ => 1.0,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +166,11 @@ mod tests {
         assert_eq!(partial.theme, "native");
         assert!(partial.wave_transition);
         assert!(partial.resume_playback);
+        assert_eq!(partial.glass_quality, "liquid");
+        assert!(!partial.audio_passthrough);
+        assert!(!partial.audio_exclusive);
+        assert!(!partial.hdr_compute_peak);
+        assert!(!partial.hdr_output);
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir_all(&dir);

@@ -21,6 +21,9 @@ pub struct OffscreenTargets {
     pub sweep_old_view: TextureView,
     pub sweep_new_tex: Texture,
     pub sweep_new_view: TextureView,
+    /// Single-mip offscreen target for Content layer compositing before copying into `scene_tex` mip0
+    pub content_tex: Texture,
+    pub content_view: TextureView,
 }
 
 impl OffscreenTargets {
@@ -42,7 +45,9 @@ impl OffscreenTargets {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let scene_view = scene_tex.create_view(&TextureViewDescriptor {
@@ -77,7 +82,9 @@ impl OffscreenTargets {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = tex.create_view(&TextureViewDescriptor::default());
@@ -85,6 +92,22 @@ impl OffscreenTargets {
         };
         let (sweep_old_tex, sweep_old_view) = mk_full("sweep_old_tex");
         let (sweep_new_tex, sweep_new_view) = mk_full("sweep_new_tex");
+
+        let content_tex = device.create_texture(&TextureDescriptor {
+            label: Some("liquid_content_tex"),
+            size: Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let content_view = content_tex.create_view(&TextureViewDescriptor::default());
 
         Self {
             scene_tex,
@@ -94,15 +117,13 @@ impl OffscreenTargets {
             sweep_old_view,
             sweep_new_tex,
             sweep_new_view,
+            content_tex,
+            content_view,
         }
     }
 
     pub fn scene_base_view(&self) -> &TextureView {
         &self.scene_mip_views[0].0
-    }
-
-    pub fn final_blur_view(&self) -> &TextureView {
-        &self.scene_mip_views[self.scene_mip_views.len() - 1].0
     }
 }
 
@@ -115,18 +136,24 @@ pub struct GpuContext {
     pub adapter_info: AdapterInfo,
     pub backend_label: &'static str,
     pub zero_copy_capable: bool,
+    pub hdr_active: bool,
+    pub transparent_active: bool,
     pub targets: OffscreenTargets,
 }
 
 impl GpuContext {
-    pub fn new(window: Arc<Window>, event_loop: &ActiveEventLoop) -> Result<Self, String> {
+    pub fn new(
+        window: Arc<Window>,
+        event_loop: &ActiveEventLoop,
+        request_hdr: bool,
+    ) -> Result<Self, String> {
         let size = window.inner_size();
         let width = size.width.max(64);
         let height = size.height.max(64);
 
         let candidates = [
-            (Backends::VULKAN, "Vulkan"),
             (Backends::DX12, "DirectX 12"),
+            (Backends::VULKAN, "Vulkan"),
             (Backends::GL, "OpenGL"),
         ];
 
@@ -199,19 +226,28 @@ impl GpuContext {
         })?;
 
         let caps = surface.get_capabilities(&adapter);
+        let mut hdr_active = false;
         // Non-sRGB surface format so glass optics operate directly on sRGB-encoded values
-        // matching bilalgursen/liquid-glass (WebGL2 premultiplied sRGB pipeline).
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
-            .unwrap_or_else(|| {
-                caps.formats
-                    .first()
-                    .copied()
-                    .unwrap_or(TextureFormat::Bgra8Unorm)
-            });
+        // matching bilalgursen/liquid-glass (WebGL2 premultiplied sRGB pipeline), unless scRGB HDR is requested and supported.
+        let format = if request_hdr && caps.formats.contains(&TextureFormat::Rgba16Float) {
+            hdr_active = true;
+            log::info!("HDR output active: using Rgba16Float scRGB swapchain");
+            TextureFormat::Rgba16Float
+        } else {
+            if request_hdr {
+                log::warn!("Requested HDR output, but Rgba16Float surface is unavailable; falling back to SDR");
+            }
+            caps.formats
+                .iter()
+                .copied()
+                .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
+                .unwrap_or_else(|| {
+                    caps.formats
+                        .first()
+                        .copied()
+                        .unwrap_or(TextureFormat::Bgra8Unorm)
+                })
+        };
 
         // Pick AutoVsync / Fifo so 120Hz panels run locked at smooth 120fps without tearing
         let present_mode = if caps.present_modes.contains(&PresentMode::AutoVsync) {
@@ -220,11 +256,23 @@ impl GpuContext {
             PresentMode::Fifo
         };
 
-        let alpha_mode = caps
-            .alpha_modes
-            .first()
-            .copied()
-            .unwrap_or(CompositeAlphaMode::Opaque);
+        let alpha_mode = [
+            CompositeAlphaMode::PreMultiplied,
+            CompositeAlphaMode::PostMultiplied,
+            CompositeAlphaMode::Inherit,
+        ]
+        .into_iter()
+        .find(|m| caps.alpha_modes.contains(m))
+        .unwrap_or_else(|| {
+            caps.alpha_modes
+                .first()
+                .copied()
+                .unwrap_or(CompositeAlphaMode::Opaque)
+        });
+        let transparent_active = alpha_mode != CompositeAlphaMode::Opaque;
+        log::info!(
+            "GPU backend={backend_label}, format={format:?}, alpha_mode={alpha_mode:?}, transparent_active={transparent_active}, hdr_active={hdr_active}"
+        );
 
         let config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
@@ -250,6 +298,8 @@ impl GpuContext {
             adapter_info,
             backend_label,
             zero_copy_capable,
+            hdr_active,
+            transparent_active,
             targets,
         })
     }

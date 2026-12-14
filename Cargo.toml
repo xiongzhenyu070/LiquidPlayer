@@ -7,9 +7,9 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.9"
 edition = "2021"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [workspace.dependencies]
 wgpu = "30"
@@ -34,6 +34,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
+    "Win32_UI_Controls",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Pipes",
     "Win32_System_Threading",
@@ -45,4 +46,4 @@ windows = { version = "0.62", features = [
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = false
+strip = true

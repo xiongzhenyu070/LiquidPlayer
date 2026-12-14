@@ -119,11 +119,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 + (c3 - vec3<f32>(0.55)) * (g3 * 0.18 * intensity);
         }
 
-        // Subtle vignette for studio atmosphere
-        let vig = 1.0 - smoothstep(0.35, 1.15, length(p));
-        let edge_base = mix(base_dark * 0.78, base_dark * 0.94, is_light);
-        col = mix(edge_base, col, 0.72 + 0.28 * vig);
-        return vec4<f32>(clamp(col + dither, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        let final_col = clamp(col + dither, vec3<f32>(0.0), vec3<f32>(1.0));
+        if (u_amb.extra.y > 0.5) {
+            let bg_tint = select(
+                mix(vec3<f32>(0.07, 0.08, 0.11), final_col, 0.22),
+                mix(vec3<f32>(0.97, 0.98, 1.0), final_col, 0.16),
+                is_light > 0.5
+            );
+            let bg_alpha = select(0.16, 0.22, is_light > 0.5);
+            return vec4<f32>(bg_tint * bg_alpha, bg_alpha);
+        }
+        return vec4<f32>(final_col, 1.0);
     }
 
     // Mode 1: Video playback with aspect-preserving viewport + subtle edge-extracted Gaussian margin

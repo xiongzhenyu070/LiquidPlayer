@@ -7,212 +7,31 @@
 
 pub mod d3d11_interop;
 pub mod ffi;
+pub mod state;
+mod worker;
 
-use d3d11_interop::{D3D11Interop, SharedD3D11Ring, SharedPixelFormat};
+pub use state::*;
+
+use d3d11_interop::{D3D11Interop, SharedD3D11Ring};
 use ffi::*;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
-use windows::core::Interface;
+use worker::{
+    event_worker_loop, frame_worker_loop, on_mpv_render_update, RawHandlePtr, RawRenderPtr,
+    WakeSignal,
+};
 
-/// Align `val` upward to a power-of-two `align`.
-pub const fn align_up(val: usize, align: usize) -> usize {
-    (val + align - 1) & !(align - 1)
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MpvAvOptions {
+    pub audio_passthrough: bool,
+    pub audio_exclusive: bool,
+    pub hdr_compute_peak: bool,
+    pub hdr_output: bool,
 }
-
-#[derive(Debug, Clone)]
-pub struct ZeroCopyRingHandles {
-    pub width: u32,
-    pub height: u32,
-    pub format: SharedPixelFormat,
-    pub nt_handles: [isize; 3],
-}
-
-#[derive(Debug, Clone)]
-pub struct PlaybackState {
-    pub media_title: String,
-    pub file_path: String,
-    pub time_pos: f64,
-    pub duration: f64,
-    pub paused: bool,
-    pub muted: bool,
-    pub volume: f64,
-    pub speed: f64,
-    pub video_w: u32,
-    pub video_h: u32,
-    pub has_video: bool,
-    pub eof_reached: bool,
-    pub aid_label: String,
-    pub sid_label: String,
-    pub hwdec_current: String,
-    pub video_codec: String,
-    pub pixel_format: String,
-    pub gamma: String,
-    pub primaries: String,
-    pub fps: f64,
-    pub zero_copy_active: bool,
-}
-
-impl Default for PlaybackState {
-    fn default() -> Self {
-        Self {
-            media_title: String::new(),
-            file_path: String::new(),
-            time_pos: 0.0,
-            duration: 0.0,
-            paused: true,
-            muted: false,
-            volume: 80.0,
-            speed: 1.0,
-            video_w: 1920,
-            video_h: 1080,
-            has_video: false,
-            eof_reached: false,
-            aid_label: "默认".to_string(),
-            sid_label: "默认".to_string(),
-            hwdec_current: String::new(),
-            video_codec: String::new(),
-            pixel_format: String::new(),
-            gamma: String::new(),
-            primaries: String::new(),
-            fps: 0.0,
-            zero_copy_active: false,
-        }
-    }
-}
-
-impl PlaybackState {
-    /// Formats a concise live technical badge for the top Glass bar (e.g. `4K · HEVC · 12bit · HDR10/PQ · D3D11VA`).
-    pub fn tech_badge(&self) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        if self.video_w >= 7000 {
-            parts.push("8K".to_string());
-        } else if self.video_w >= 3800 {
-            parts.push("4K".to_string());
-        } else if self.video_w >= 1900 {
-            parts.push("1080P".to_string());
-        } else if self.video_w > 0 {
-            parts.push(format!("{}x{}", self.video_w, self.video_h));
-        }
-        if self.fps >= 100.0 {
-            parts.push(format!("{:.0}Hz", self.fps));
-        } else if self.fps >= 48.0 {
-            parts.push(format!("{:.0}fps", self.fps));
-        }
-        if !self.video_codec.is_empty() {
-            let c = self.video_codec.to_uppercase();
-            let short_codec = if c.contains("HEVC") || c.contains("H.265") || c.contains("H265") {
-                "H.265".to_string()
-            } else if c.contains("H.264") || c.contains("AVC") || c.contains("H264") {
-                "H.264".to_string()
-            } else if c.contains("AV1") {
-                "AV1".to_string()
-            } else if c.contains("VP9") {
-                "VP9".to_string()
-            } else if c.contains("VP8") {
-                "VP8".to_string()
-            } else {
-                c.split_whitespace().next().unwrap_or("").chars().take(8).collect()
-            };
-            if !short_codec.is_empty() {
-                parts.push(short_codec);
-            }
-        }
-        let pf = self.pixel_format.to_ascii_lowercase();
-        if pf.contains("12") || pf.contains("p012") {
-            parts.push("12bit".to_string());
-        } else if pf.contains("10") || pf.contains("p010") {
-            parts.push("10bit".to_string());
-        }
-        let gm = self.gamma.to_ascii_lowercase();
-        if gm.contains("dolby") || gm.contains("dovi") {
-            parts.push("杜比(SDR)".to_string());
-        } else if gm.contains("pq") || gm.contains("st2084") {
-            parts.push("HDR10(SDR)".to_string());
-        } else if gm.contains("hlg") {
-            parts.push("HLG(SDR)".to_string());
-        }
-        if !self.hwdec_current.is_empty() && self.hwdec_current != "no" {
-            let hw = if self.hwdec_current.eq_ignore_ascii_case("d3d11va") {
-                "D3D11硬解".to_string()
-            } else {
-                format!("{}硬解", self.hwdec_current)
-            };
-            parts.push(hw);
-        } else if self.has_video {
-            parts.push("软解".to_string());
-        }
-        if self.zero_copy_active {
-            parts.push("零拷贝".to_string());
-        }
-        parts.join(" · ")
-    }
-}
-
-pub struct DecodedFrame {
-    pub generation: u64,
-    pub width: u32,
-    pub height: u32,
-    pub padded_bytes_per_row: u32,
-    pub pixels: Vec<u8>,
-    pub primary_rgb: [f32; 3],
-    pub secondary_rgb: [f32; 3],
-}
-
-struct WakeSignal {
-    pending: Mutex<bool>,
-    cvar: Condvar,
-}
-
-impl WakeSignal {
-    fn new() -> Self {
-        Self {
-            pending: Mutex::new(false),
-            cvar: Condvar::new(),
-        }
-    }
-
-    fn notify(&self) {
-        if let Ok(mut g) = self.pending.lock() {
-            *g = true;
-            self.cvar.notify_one();
-        }
-    }
-
-    fn wait_timeout(&self, dur: Duration) -> bool {
-        let Ok(mut g) = self.pending.lock() else {
-            return false;
-        };
-        if !*g {
-            let Ok((guard, _)) = self.cvar.wait_timeout(g, dur) else {
-                return false;
-            };
-            g = guard;
-        }
-        let was_set = *g;
-        *g = false;
-        was_set
-    }
-}
-
-unsafe extern "C" fn on_mpv_render_update(ctx: *mut c_void) {
-    if !ctx.is_null() {
-        let sig = &*(ctx as *const WakeSignal);
-        sig.notify();
-    }
-}
-
-struct RawHandlePtr(*mut mpv_handle);
-unsafe impl Send for RawHandlePtr {}
-unsafe impl Sync for RawHandlePtr {}
-
-struct RawRenderPtr(*mut mpv_render_context);
-unsafe impl Send for RawRenderPtr {}
-unsafe impl Sync for RawRenderPtr {}
 
 pub struct MpvEngine {
     api: Arc<MpvApi>,
@@ -224,6 +43,7 @@ pub struct MpvEngine {
     ready_slot: Arc<AtomicUsize>,
     ring_ready_for_display: Arc<AtomicBool>,
     is_zero_copy: bool,
+    hdr_output: bool,
     wake_signal: Arc<WakeSignal>,
     wake_raw_ptr: *const WakeSignal,
     running: Arc<AtomicBool>,
@@ -239,13 +59,14 @@ pub struct MpvEngine {
 impl MpvEngine {
     #[allow(dead_code)]
     pub fn new() -> Result<Self, String> {
-        Self::new_with_gpu(0, 0, false, None)
+        Self::new_with_gpu(0, 0, false, MpvAvOptions::default(), None)
     }
 
     pub fn new_with_gpu(
         vendor_id: u32,
         device_id: u32,
         allow_d3d11_zero_copy: bool,
+        av_opts: MpvAvOptions,
         on_frame_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, String> {
         let api = Arc::new(MpvApi::load()?);
@@ -305,13 +126,36 @@ impl MpvEngine {
         let _ = Self::set_opt_str(&api, handle, "deband", "no");
         let _ = Self::set_opt_str(&api, handle, "dither-depth", "no");
         let _ = Self::set_opt_str(&api, handle, "dolbyvision", "yes");
-        let _ = Self::set_opt_str(&api, handle, "hdr-compute-peak", "no");
-        let _ = Self::set_opt_str(&api, handle, "tone-mapping", "spline");
-        let _ = Self::set_opt_str(&api, handle, "gamut-mapping-mode", "perceptual");
-        // NOTE: do NOT force `target-trc`. `target-trc=srgb` made libplacebo emit red/green
-        // speckle noise in dark regions of BT.709 limited-range HEVC (verified by render readback:
-        // ~20k bad px/frame forced vs 0 with auto). Leaving it on `auto` is clean.
-        let _ = Self::set_opt_str(&api, handle, "target-prim", "bt.709");
+        let _ = Self::set_opt_str(
+            &api,
+            handle,
+            "hdr-compute-peak",
+            if av_opts.hdr_compute_peak { "yes" } else { "no" },
+        );
+        if av_opts.audio_passthrough {
+            let _ = Self::set_opt_str(&api, handle, "ao", "wasapi");
+            let _ = Self::set_opt_str(&api, handle, "audio-spdif", "ac3,eac3,truehd,dts,dts-hd");
+        } else {
+            let _ = Self::set_opt_str(&api, handle, "audio-spdif", "");
+        }
+        let _ = Self::set_opt_str(
+            &api,
+            handle,
+            "audio-exclusive",
+            if av_opts.audio_exclusive { "yes" } else { "no" },
+        );
+        if av_opts.hdr_output && d3d11_interop.is_some() {
+            let _ = Self::set_opt_str(&api, handle, "target-colorspace-hint", "yes");
+            let _ = Self::set_opt_str(&api, handle, "target-prim", "bt.2020");
+            let _ = Self::set_opt_str(&api, handle, "target-trc", "linear");
+        } else {
+            let _ = Self::set_opt_str(&api, handle, "tone-mapping", "spline");
+            let _ = Self::set_opt_str(&api, handle, "gamut-mapping-mode", "perceptual");
+            // NOTE: do NOT force `target-trc`. `target-trc=srgb` made libplacebo emit red/green
+            // speckle noise in dark regions of BT.709 limited-range HEVC (verified by render readback:
+            // ~20k bad px/frame forced vs 0 with auto). Leaving it on `auto` is clean.
+            let _ = Self::set_opt_str(&api, handle, "target-prim", "bt.709");
+        }
 
         let rc = unsafe { (api.initialize)(handle) };
         if rc < 0 {
@@ -419,6 +263,13 @@ impl MpvEngine {
         Self::observe(&api, handle, 16, "container-fps", MPV_FORMAT_DOUBLE);
         Self::observe(&api, handle, 17, "dwidth", MPV_FORMAT_INT64);
         Self::observe(&api, handle, 18, "dheight", MPV_FORMAT_INT64);
+        Self::observe(&api, handle, 19, "audio-codec-name", MPV_FORMAT_STRING);
+        Self::observe(&api, handle, 20, "audio-params/format", MPV_FORMAT_STRING);
+        Self::observe(&api, handle, 21, "audio-params/channel-count", MPV_FORMAT_INT64);
+        Self::observe(&api, handle, 22, "audio-params/channels", MPV_FORMAT_STRING);
+        Self::observe(&api, handle, 23, "video-params/sig-peak", MPV_FORMAT_DOUBLE);
+        Self::observe(&api, handle, 24, "video-params/max-cll", MPV_FORMAT_DOUBLE);
+        Self::observe(&api, handle, 25, "audio-codec", MPV_FORMAT_STRING);
 
         let wake_signal = Arc::new(WakeSignal::new());
         let wake_raw_ptr = Arc::as_ptr(&wake_signal);
@@ -433,6 +284,8 @@ impl MpvEngine {
         let running = Arc::new(AtomicBool::new(true));
         let mut init_state = PlaybackState::default();
         init_state.zero_copy_active = is_zero_copy;
+        init_state.audio_passthrough_active = av_opts.audio_passthrough;
+        init_state.hdr_output_active = av_opts.hdr_output && is_zero_copy;
         let state = Arc::new(Mutex::new(init_state));
         let latest_frame = Arc::new(Mutex::new(None));
         let frame_gen = Arc::new(AtomicU64::new(0));
@@ -460,7 +313,7 @@ impl MpvEngine {
         let render_thread = thread::Builder::new()
             .name("mpv-frame-worker".to_string())
             .spawn(move || {
-                Self::frame_worker_loop(
+                frame_worker_loop(
                     r_api,
                     r_ctx,
                     r_wake,
@@ -487,7 +340,7 @@ impl MpvEngine {
         let event_thread = thread::Builder::new()
             .name("mpv-event-worker".to_string())
             .spawn(move || {
-                Self::event_worker_loop(e_api, e_handle, e_run, e_state);
+                event_worker_loop(e_api, e_handle, e_run, e_state);
             })
             .map_err(|e| format!("spawn mpv-event-worker failed: {e}"))?;
 
@@ -501,6 +354,7 @@ impl MpvEngine {
             ready_slot,
             ring_ready_for_display,
             is_zero_copy,
+            hdr_output: av_opts.hdr_output && is_zero_copy,
             wake_signal,
             wake_raw_ptr,
             running,
@@ -538,7 +392,7 @@ impl MpvEngine {
             }
         }
 
-        let ring = Arc::new(interop.allocate_shared_ring(w, h)?);
+        let ring = Arc::new(interop.allocate_shared_ring(w, h, self.hdr_output)?);
         let handles = ZeroCopyRingHandles {
             width: ring.width,
             height: ring.height,
@@ -572,327 +426,6 @@ impl MpvEngine {
         self.ring_ready_for_display.load(Ordering::Acquire)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn frame_worker_loop(
-        api: Arc<MpvApi>,
-        render_ctx: RawRenderPtr,
-        wake: Arc<WakeSignal>,
-        running: Arc<AtomicBool>,
-        state: Arc<Mutex<PlaybackState>>,
-        latest_frame: Arc<Mutex<Option<Arc<DecodedFrame>>>>,
-        frame_gen: Arc<AtomicU64>,
-        render_count: Arc<AtomicU64>,
-        render_total_us: Arc<AtomicU64>,
-        d3d11_interop: Option<Arc<D3D11Interop>>,
-        d3d11_ring: Arc<Mutex<Option<Arc<SharedD3D11Ring>>>>,
-        ready_slot: Arc<AtomicUsize>,
-        ring_ready_for_display: Arc<AtomicBool>,
-        on_frame_ready: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) {
-        let sw_fmt = CString::new("rgb0").unwrap();
-        let mut reusable_buf: Vec<u8> = Vec::new();
-        let mut write_cursor: usize = 0;
-
-        while running.load(Ordering::Acquire) {
-            wake.wait_timeout(Duration::from_millis(16));
-            while running.load(Ordering::Acquire) {
-                let flags = unsafe { (api.render_context_update)(render_ctx.0) };
-                if (flags & MPV_RENDER_UPDATE_FRAME) == 0 {
-                    break;
-                }
-
-                if let Some(ref interop) = d3d11_interop {
-                    let ring_opt = d3d11_ring.lock().ok().and_then(|g| g.clone());
-                    if let Some(ring) = ring_opt {
-                        let next_slot = (write_cursor + 1) % 3;
-                        let mut fbo = mpv_d3d11_fbo {
-                            tex: ring.render_tex.as_raw(),
-                        };
-                        let mut block_time: c_int = 0;
-                        let mut params = [
-                            mpv_render_param {
-                                param_type: MPV_RENDER_PARAM_D3D11_FBO,
-                                data: (&mut fbo as *mut mpv_d3d11_fbo) as *mut c_void,
-                            },
-                            mpv_render_param {
-                                param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                                data: (&mut block_time as *mut c_int) as *mut c_void,
-                            },
-                            mpv_render_param {
-                                param_type: MPV_RENDER_PARAM_INVALID,
-                                data: ptr::null_mut(),
-                            },
-                        ];
-                        let t0 = std::time::Instant::now();
-                        let rc =
-                            unsafe { (api.render_context_render)(render_ctx.0, params.as_mut_ptr()) };
-                        let t_render_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                        if rc >= 0 {
-                            interop.copy_and_commit_slot(&ring, next_slot);
-                            if render_count.load(Ordering::Relaxed) < 6 {
-                                log::info!(
-                                    "worker render rc={rc} render_ms={t_render_ms:.1} total_ms={:.1} ring={}x{}",
-                                    t0.elapsed().as_secs_f64() * 1000.0,
-                                    ring.width,
-                                    ring.height
-                                );
-                            }
-                            let dt_us = t0.elapsed().as_micros() as u64;
-                            render_count.fetch_add(1, Ordering::Relaxed);
-                            render_total_us.fetch_add(dt_us, Ordering::Relaxed);
-                            write_cursor = next_slot;
-                            ready_slot.store(next_slot, Ordering::Release);
-                            ring_ready_for_display.store(true, Ordering::Release);
-                            frame_gen.fetch_add(1, Ordering::AcqRel);
-                            if let Some(ref cb) = on_frame_ready {
-                                cb();
-                            }
-                            continue;
-                        } else {
-                            log::warn!("mpv_render_context_render failed rc={rc} ({t_render_ms:.1}ms)");
-                        }
-                    } else {
-                        log::info!("mpv frame pending but no D3D11 ring allocated yet");
-                    }
-                    break;
-                }
-
-                // Software fallback path (for non-Vulkan / legacy adapters without external memory)
-                let (src_w, src_h) = if let Ok(st) = state.lock() {
-                    (st.video_w.max(64), st.video_h.max(64))
-                } else {
-                    (1280, 720)
-                };
-
-                let (target_w, target_h) = if src_w > 1920 || src_h > 1080 {
-                    let scale = (1920.0 / src_w as f32).min(1080.0 / src_h as f32);
-                    (
-                        ((src_w as f32 * scale).round() as u32).max(64) & !1,
-                        ((src_h as f32 * scale).round() as u32).max(64) & !1,
-                    )
-                } else {
-                    (src_w & !1, src_h & !1)
-                };
-
-                let stride = align_up((target_w as usize) * 4, 256);
-                let total_bytes = stride * (target_h as usize);
-                if reusable_buf.len() != total_bytes {
-                    reusable_buf.resize(total_bytes, 0u8);
-                }
-
-                let mut size_arr: [c_int; 2] = [target_w as c_int, target_h as c_int];
-                let mut block_time: c_int = 0;
-                let mut stride_val: usize = stride;
-
-                let mut params = [
-                    mpv_render_param {
-                        param_type: MPV_RENDER_PARAM_SW_SIZE,
-                        data: size_arr.as_mut_ptr() as *mut c_void,
-                    },
-                    mpv_render_param {
-                        param_type: MPV_RENDER_PARAM_SW_FORMAT,
-                        data: sw_fmt.as_ptr() as *mut c_void,
-                    },
-                    mpv_render_param {
-                        param_type: MPV_RENDER_PARAM_SW_STRIDE,
-                        data: (&mut stride_val as *mut usize) as *mut c_void,
-                    },
-                    mpv_render_param {
-                        param_type: MPV_RENDER_PARAM_SW_POINTER,
-                        data: reusable_buf.as_mut_ptr() as *mut c_void,
-                    },
-                    mpv_render_param {
-                        param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                        data: (&mut block_time as *mut c_int) as *mut c_void,
-                    },
-                    mpv_render_param {
-                        param_type: MPV_RENDER_PARAM_INVALID,
-                        data: ptr::null_mut(),
-                    },
-                ];
-
-                let t0 = std::time::Instant::now();
-                let rc = unsafe { (api.render_context_render)(render_ctx.0, params.as_mut_ptr()) };
-                if rc >= 0 {
-                    let dt_us = t0.elapsed().as_micros() as u64;
-                    render_count.fetch_add(1, Ordering::Relaxed);
-                    render_total_us.fetch_add(dt_us, Ordering::Relaxed);
-                    let (primary_rgb, secondary_rgb) =
-                        extract_perimeter_colors(&reusable_buf, target_w as usize, target_h as usize, stride);
-                    let gen = frame_gen.fetch_add(1, Ordering::AcqRel) + 1;
-
-                    let frame = Arc::new(DecodedFrame {
-                        generation: gen,
-                        width: target_w,
-                        height: target_h,
-                        padded_bytes_per_row: stride as u32,
-                        pixels: reusable_buf.clone(),
-                        primary_rgb,
-                        secondary_rgb,
-                    });
-
-                    if let Ok(mut slot) = latest_frame.lock() {
-                        *slot = Some(frame);
-                    }
-                    if let Ok(mut st) = state.lock() {
-                        st.has_video = true;
-                    }
-                    if let Some(ref cb) = on_frame_ready {
-                        cb();
-                    }
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-
-    fn event_worker_loop(
-        api: Arc<MpvApi>,
-        handle: RawHandlePtr,
-        running: Arc<AtomicBool>,
-        state: Arc<Mutex<PlaybackState>>,
-    ) {
-        while running.load(Ordering::Acquire) {
-            let ev_ptr = unsafe { (api.wait_event)(handle.0, 0.05) };
-            if ev_ptr.is_null() {
-                continue;
-            }
-            let ev = unsafe { &*ev_ptr };
-            match ev.event_id {
-                MPV_EVENT_NONE => {}
-                MPV_EVENT_SHUTDOWN => break,
-                MPV_EVENT_LOG_MESSAGE => {
-                    if !ev.data.is_null() {
-                        let msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
-                        let prefix = if msg.prefix.is_null() {
-                            "mpv".to_string()
-                        } else {
-                            unsafe { CStr::from_ptr(msg.prefix) }
-                                .to_string_lossy()
-                                .into_owned()
-                        };
-                        let text = if msg.text.is_null() {
-                            String::new()
-                        } else {
-                            unsafe { CStr::from_ptr(msg.text) }
-                                .to_string_lossy()
-                                .trim_end()
-                                .to_string()
-                        };
-                        if !text.is_empty() {
-                            log::warn!("[libmpv/{prefix}] {text}");
-                        }
-                    }
-                }
-                MPV_EVENT_FILE_LOADED => {
-                    if let Ok(mut st) = state.lock() {
-                        st.eof_reached = false;
-                        st.has_video = true;
-                    }
-                }
-                MPV_EVENT_END_FILE => {
-                    if !ev.data.is_null() {
-                        let end = unsafe { &*(ev.data as *const mpv_event_end_file) };
-                        if end.reason == MPV_END_FILE_REASON_EOF {
-                            if let Ok(mut st) = state.lock() {
-                                st.eof_reached = true;
-                                st.paused = true;
-                            }
-                        }
-                    }
-                }
-                MPV_EVENT_PROPERTY_CHANGE => {
-                    if !ev.data.is_null() {
-                        let prop = unsafe { &*(ev.data as *const mpv_event_property) };
-                        Self::apply_property_change(&state, ev.reply_userdata, prop);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn apply_property_change(
-        state: &Arc<Mutex<PlaybackState>>,
-        userdata: u64,
-        prop: &mpv_event_property,
-    ) {
-        if prop.data.is_null() || prop.format == MPV_FORMAT_NONE {
-            return;
-        }
-        let Ok(mut st) = state.lock() else {
-            return;
-        };
-        unsafe {
-            let read_str = || -> String {
-                let c_str_ptr = *(prop.data as *const *const c_char);
-                if c_str_ptr.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr(c_str_ptr).to_string_lossy().into_owned()
-                }
-            };
-            match (userdata, prop.format) {
-                (1, MPV_FORMAT_DOUBLE) => st.time_pos = *(prop.data as *const f64),
-                (2, MPV_FORMAT_DOUBLE) => st.duration = (*(prop.data as *const f64)).max(0.0),
-                (3, MPV_FORMAT_FLAG) => st.paused = *(prop.data as *const c_int) != 0,
-                (4, MPV_FORMAT_FLAG) => st.eof_reached = *(prop.data as *const c_int) != 0,
-                (5, MPV_FORMAT_DOUBLE) => st.volume = *(prop.data as *const f64),
-                (6, MPV_FORMAT_DOUBLE) => st.speed = *(prop.data as *const f64),
-                (7, MPV_FORMAT_FLAG) => st.muted = *(prop.data as *const c_int) != 0,
-                (8, MPV_FORMAT_INT64) => {
-                    let w = *(prop.data as *const i64);
-                    if w > 0 && st.video_w == 0 {
-                        st.video_w = w as u32;
-                    }
-                }
-                (9, MPV_FORMAT_INT64) => {
-                    let h = *(prop.data as *const i64);
-                    if h > 0 && st.video_h == 0 {
-                        st.video_h = h as u32;
-                    }
-                }
-                (17, MPV_FORMAT_INT64) => {
-                    let w = *(prop.data as *const i64);
-                    if w > 0 {
-                        st.video_w = w as u32;
-                    }
-                }
-                (18, MPV_FORMAT_INT64) => {
-                    let h = *(prop.data as *const i64);
-                    if h > 0 {
-                        st.video_h = h as u32;
-                    }
-                }
-                (10, MPV_FORMAT_STRING) => st.media_title = read_str(),
-                (11, MPV_FORMAT_STRING) => {
-                    st.hwdec_current = read_str();
-                    if !st.hwdec_current.is_empty() {
-                        log::info!(
-                            "mpv active decoder: hwdec={}, codec={}, pix_fmt={}, gamma={}, primaries={}",
-                            st.hwdec_current, st.video_codec, st.pixel_format, st.gamma, st.primaries
-                        );
-                    }
-                }
-                (12, MPV_FORMAT_STRING) => st.video_codec = read_str(),
-                (13, MPV_FORMAT_STRING) => {
-                    st.pixel_format = read_str();
-                    if !st.pixel_format.is_empty() {
-                        log::info!(
-                            "mpv video params: hwdec={}, codec={}, pix_fmt={}, gamma={}, primaries={}",
-                            st.hwdec_current, st.video_codec, st.pixel_format, st.gamma, st.primaries
-                        );
-                    }
-                }
-                (14, MPV_FORMAT_STRING) => st.gamma = read_str(),
-                (15, MPV_FORMAT_STRING) => st.primaries = read_str(),
-                (16, MPV_FORMAT_DOUBLE) => st.fps = (*(prop.data as *const f64)).max(0.0),
-                _ => {}
-            }
-        }
-    }
-
     pub fn load_file(&self, path: &Path, start_sec: Option<f64>) -> Result<(), String> {
         self.ring_ready_for_display.store(false, Ordering::Release);
         let path_str = path.to_string_lossy().into_owned();
@@ -912,6 +445,11 @@ impl MpvEngine {
             st.pixel_format.clear();
             st.gamma.clear();
             st.primaries.clear();
+            st.audio_codec_name.clear();
+            st.audio_codec_desc.clear();
+            st.audio_channels = 0;
+            st.sig_peak = 0.0;
+            st.max_cll = 0.0;
         }
 
         self.run_cmd(&["loadfile", &path_str, "replace"])?;
@@ -975,6 +513,26 @@ impl MpvEngine {
     pub fn toggle_mute(&self) {
         let next = self.state.lock().map(|s| !s.muted).unwrap_or(false);
         self.set_flag_async("mute", next);
+    }
+
+    pub fn apply_av_options(&self, opts: MpvAvOptions) {
+        if opts.audio_passthrough {
+            let _ = self.set_prop_str("ao", "wasapi");
+            let _ = self.set_prop_str("audio-spdif", "ac3,eac3,truehd,dts,dts-hd");
+        } else {
+            let _ = self.set_prop_str("audio-spdif", "");
+        }
+        let _ = self.set_prop_str(
+            "audio-exclusive",
+            if opts.audio_exclusive { "yes" } else { "no" },
+        );
+        let _ = self.set_prop_str(
+            "hdr-compute-peak",
+            if opts.hdr_compute_peak { "yes" } else { "no" },
+        );
+        if let Ok(mut st) = self.state.lock() {
+            st.audio_passthrough_active = opts.audio_passthrough;
+        }
     }
 
     pub fn set_speed(&self, speed: f64) {
@@ -1174,83 +732,5 @@ impl Drop for MpvEngine {
             }
         }
         let _ = self.wake_raw_ptr;
-    }
-}
-
-pub fn extract_perimeter_colors(
-    buf: &[u8],
-    width: usize,
-    height: usize,
-    stride: usize,
-) -> ([f32; 3], [f32; 3]) {
-    if width < 8 || height < 8 || buf.len() < stride * height {
-        return ([0.20, 0.42, 0.78], [0.46, 0.22, 0.68]);
-    }
-
-    let sample_px = |x: usize, y: usize| -> [f32; 3] {
-        let cx = x.min(width - 1);
-        let cy = y.min(height - 1);
-        let idx = cy * stride + cx * 4;
-        [
-            buf[idx] as f32 / 255.0,
-            buf[idx + 1] as f32 / 255.0,
-            buf[idx + 2] as f32 / 255.0,
-        ]
-    };
-
-    let pad_x = (width / 18).max(2);
-    let pad_y = (height / 18).max(2);
-
-    let mut c1 = [0.0_f32; 3];
-    let mut c2 = [0.0_f32; 3];
-    let steps = 5usize;
-
-    for i in 0..steps {
-        let tx = pad_x + (width - pad_x * 2) * i / (steps - 1).max(1);
-        let ty = pad_y + (height - pad_y * 2) * i / (steps - 1).max(1);
-
-        let top = sample_px(tx, pad_y);
-        let left = sample_px(pad_x, ty);
-        let bot = sample_px(tx, height - 1 - pad_y);
-        let right = sample_px(width - 1 - pad_x, ty);
-
-        for k in 0..3 {
-            c1[k] += (top[k] + left[k]) * 0.5;
-            c2[k] += (bot[k] + right[k]) * 0.5;
-        }
-    }
-
-    let inv = 1.0 / (steps as f32);
-    ([c1[0] * inv, c1[1] * inv, c1[2] * inv], [c2[0] * inv, c2[1] * inv, c2[2] * inv])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stride_alignment_matches_wgpu_256() {
-        assert_eq!(align_up(1920 * 4, 256), 7680);
-        assert_eq!(align_up(1280 * 4, 256), 5120);
-        assert_eq!(align_up(854 * 4, 256) % 256, 0);
-    }
-
-    #[test]
-    fn perimeter_color_extraction_reads_edges() {
-        let w = 64usize;
-        let h = 64usize;
-        let stride = align_up(w * 4, 256);
-        let mut buf = vec![0u8; stride * h];
-        for y in 0..h {
-            for x in 0..w {
-                let off = y * stride + x * 4;
-                buf[off] = 50;
-                buf[off + 1] = 150;
-                buf[off + 2] = 250;
-            }
-        }
-        let (p, s) = extract_perimeter_colors(&buf, w, h, stride);
-        assert!((p[2] - 250.0 / 255.0).abs() < 0.02);
-        assert!((s[1] - 150.0 / 255.0).abs() < 0.02);
     }
 }
