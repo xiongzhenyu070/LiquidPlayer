@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 wgpu.workspace = true
+liquid-rust = { git = "https://github.com/al1h3n/liquid-rust", rev = "e5558ce" }
 glyphon.workspace = true
 winit.workspace = true
 bytemuck.workspace = true

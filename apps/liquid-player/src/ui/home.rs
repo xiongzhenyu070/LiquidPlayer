@@ -46,7 +46,8 @@ pub(super) fn build_efficiency_home(
         hero.blur_mix = 0.22;
         hero.shadow = 0.16;
         hero.tint_rgba = pal.surface;
-        panels.push(hero);
+        // Apple HIG: no heavy glass slab behind the hero text; only action pills use Liquid Glass.
+        let _ = hero;
 
         if hero_rect.y + 44.0 * s > clip_top as f32 {
             labels.push(TextLabel {
@@ -116,7 +117,7 @@ pub(super) fn build_efficiency_home(
             panels.push(p);
             if rect.y + rect.h > clip_top as f32 {
                 labels.push(TextLabel {
-                    layer: UiLayer::Content,
+                    layer: UiLayer::Overlay,
                     text: text.to_string(),
                     x: rect.x,
                     y: rect.y + 10.0 * s,
@@ -191,7 +192,8 @@ pub(super) fn build_efficiency_home(
                 0.20,
             ]
         };
-        panels.push(base);
+        // Apple HIG: content cards never wear Liquid Glass; thumbnails render with clean shadow & hover lift.
+        let _ = base;
 
         // Rounded cover art thumbnail rendered in scene pass
         let thumb_pad = 8.0 * s;

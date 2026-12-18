@@ -7,13 +7,14 @@
 //!            adaptive underlying luminance/hue sampling, Fresnel specular, SDF vector icons)
 //! - Pass 4:  Crisp GPU CJK & Latin typography via `glyphon`
 
+mod liquid_bridge;
 mod pipelines;
 mod text;
 pub mod types;
 
 pub use types::*;
 
-use crate::context::GpuContext;
+use crate::context::{srgb_view_format, GpuContext};
 use glyphon::{
     Buffer as TextBuffer, Cache as GlyphonCache, Family, FontSystem, Resolution, SwashCache,
     TextAtlas, TextRenderer, Viewport,
@@ -58,6 +59,8 @@ pub struct LiquidRenderer {
     // Pass 3: Instanced Liquid Glass
     glass_bgl: BindGroupLayout,
     glass_pipeline: RenderPipeline,
+    ui_overlay_pipeline: RenderPipeline,
+    liquid_engine: liquid_rust::Renderer,
     glass_globals_buf: Buffer,
     glass_instance_buf: Buffer,
     glass_bg: BindGroup,
@@ -342,6 +345,37 @@ impl LiquidRenderer {
             ],
         };
 
+        let ui_overlay_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("ui_overlay_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/ui_overlay.wgsl").into()),
+        });
+        let ui_overlay_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("ui_overlay_pipeline"),
+            layout: Some(&glass_pl),
+            vertex: VertexState {
+                module: &ui_overlay_shader,
+                entry_point: Some("vs_overlay"),
+                buffers: &[Some(instance_layout.clone())],
+                compilation_options: PipelineCompilationOptions::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &ui_overlay_shader,
+                entry_point: Some("fs_overlay"),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let liquid_engine = liquid_rust::Renderer::new(device, srgb_view_format(target_format));
+
         let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("liquid_glass_pipeline"),
             layout: Some(&glass_pl),
@@ -481,6 +515,8 @@ impl LiquidRenderer {
             passthrough_dummy_buf,
             glass_bgl,
             glass_pipeline,
+            ui_overlay_pipeline,
+            liquid_engine,
             glass_globals_buf,
             glass_instance_buf,
             glass_bg,
@@ -909,6 +945,7 @@ impl LiquidRenderer {
         let need_blur = total_panel_count > 0;
         let pure_video_fast_path =
             !need_blur && card_count == 0 && scene.labels.is_empty() && !use_sweep_target;
+        let use_liquid_rust = scene.theme == GlassTheme::LiquidNative && !ctx.hdr_active;
         let clip_y = scene.content_clip_y.min(sw_h.saturating_sub(1));
 
         if pure_video_fast_path {
@@ -979,6 +1016,102 @@ impl LiquidRenderer {
                 }
             }
 
+            // PASS 2 (Native Apple Liquid Glass via `liquid-rust` + decoupled crisp vector overlay)
+            if use_liquid_rust {
+                if !content_labels.is_empty() {
+                    let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("pass1c_content_labels_for_liquid"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: ctx.targets.scene_base_view(),
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    if clip_y > 0 {
+                        rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
+                    }
+                    let _ = self.text_renderer.render(
+                        &self.text_atlas,
+                        &self.glyphon_viewport,
+                        &mut rpass,
+                    );
+                }
+
+                let swapchain_srgb_view = frame.texture.create_view(&TextureViewDescriptor {
+                    label: Some("swapchain_srgb_view"),
+                    format: Some(srgb_view_format(ctx.config.format)),
+                    ..Default::default()
+                });
+                let target_srgb_view: &TextureView = if scene.capture_sweep_old {
+                    &ctx.targets.sweep_old_srgb_view
+                } else if scene.sweep.is_some() {
+                    &ctx.targets.sweep_new_srgb_view
+                } else {
+                    &swapchain_srgb_view
+                };
+                let target_view: &TextureView = if scene.capture_sweep_old {
+                    &ctx.targets.sweep_old_view
+                } else if scene.sweep.is_some() {
+                    &ctx.targets.sweep_new_view
+                } else {
+                    &swapchain_view
+                };
+
+                let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels);
+                self.liquid_engine.render(
+                    &ctx.device,
+                    &ctx.queue,
+                    &mut encoder,
+                    &liquid_rust::Frame {
+                        content: &ctx.targets.scene_srgb_view,
+                        target: target_srgb_view,
+                        size: (sw_w, sw_h),
+                        scale: scene.dpi_scale.max(1.0),
+                        content_changed: true,
+                    },
+                    &lr_scene,
+                );
+
+                if total_panel_count > 0 || !overlay_labels.is_empty() {
+                    let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("pass3_liquid_overlay_icons_text"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Load,
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    if total_panel_count > 0 {
+                        rpass.set_pipeline(&self.ui_overlay_pipeline);
+                        rpass.set_bind_group(0, &self.glass_bg, &[]);
+                        rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
+                        rpass.draw(0..6, 0..(total_panel_count as u32));
+                    }
+                    if !overlay_labels.is_empty() {
+                        let _ = self.overlay_text_renderer.render(
+                            &self.overlay_text_atlas,
+                            &self.glyphon_viewport,
+                            &mut rpass,
+                        );
+                    }
+                }
+            } else {
             // PASS 2: Generate <=5-level mip chain on `scene_tex` (only when Glass panels are visible)
             if need_blur {
                 for (idx, step) in self.down_steps.iter().enumerate() {
@@ -1235,6 +1368,8 @@ impl LiquidRenderer {
                         &mut rpass,
                     );
                 }
+            }
+
             }
 
             if use_sweep_target {

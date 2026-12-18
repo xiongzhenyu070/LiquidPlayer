@@ -730,6 +730,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1075,6 +1084,7 @@ version = "0.1.9"
 dependencies = [
  "bytemuck",
  "glyphon",
+ "liquid-rust",
  "log",
  "pollster 1.0.3",
  "wgpu",
@@ -1100,6 +1110,17 @@ dependencies = [
  "wgpu",
  "windows",
  "winit",
+]
+
+[[package]]
+name = "liquid-rust"
+version = "0.2.6"
+source = "git+https://github.com/al1h3n/liquid-rust?rev=e5558ce#e5558cea5c52d5c73ab4a3e01056868ab4a0d1f4"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "slotmap",
+ "wgpu",
 ]
 
 [[package]]

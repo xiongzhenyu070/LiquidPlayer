@@ -102,7 +102,7 @@ fn fs_card(in: VsOut) -> @location(0) vec4<f32> {
     // 1. Ambient drop shadow under main sleeve (floating 3D CoverFlow / Vinyl only; never on flat Home grid cards)
     let is_3d_stage = clamp(max(vinyl_reveal, refl_strength) * 2.0, 0.0, 1.0);
     let d_shadow = sd_rbox(p_px - vec2<f32>(0.0, 14.0), half_sz * 0.96, radius);
-    let shadow_a = (1.0 - smoothstep(-4.0, 28.0, d_shadow)) * 0.42 * is_3d_stage;
+    let shadow_a = (1.0 - smoothstep(-3.0, mix(16.0, 28.0, is_3d_stage), d_shadow)) * mix(0.14 + hover * 0.14, 0.42, is_3d_stage);
     out_a = shadow_a;
 
     // 2. Emerging spinning pearl-colored vinyl record disc on the right side (CoverFlow active album feel)

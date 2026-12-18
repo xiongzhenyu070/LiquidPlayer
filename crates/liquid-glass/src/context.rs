@@ -22,9 +22,25 @@ pub struct OffscreenTargets {
     pub sweep_old_view: TextureView,
     pub sweep_new_tex: Texture,
     pub sweep_new_view: TextureView,
+    pub sweep_old_srgb_view: TextureView,
+    pub sweep_new_srgb_view: TextureView,
+    pub scene_srgb_view: TextureView,
     /// Single-mip offscreen target for Content layer compositing before copying into `scene_tex` mip0
     pub content_tex: Texture,
     pub content_view: TextureView,
+}
+
+pub fn srgb_view_format(format: TextureFormat) -> TextureFormat {
+    match format {
+        TextureFormat::Bgra8Unorm => TextureFormat::Bgra8UnormSrgb,
+        TextureFormat::Rgba8Unorm => TextureFormat::Rgba8UnormSrgb,
+        other => other,
+    }
+}
+
+pub fn srgb_view_formats_vec(format: TextureFormat) -> Vec<TextureFormat> {
+    let srgb = srgb_view_format(format);
+    if srgb != format { vec![srgb] } else { vec![] }
 }
 
 impl OffscreenTargets {
@@ -35,6 +51,8 @@ impl OffscreenTargets {
         let max_dim = w.max(h);
         let mip_count = (max_dim.ilog2() + 1).min(5);
 
+        let srgb_fmt = srgb_view_format(format);
+        let extra_views = srgb_view_formats_vec(format);
         let scene_tex = device.create_texture(&TextureDescriptor {
             label: Some("liquid_scene_tex"),
             size: Extent3d {
@@ -49,7 +67,14 @@ impl OffscreenTargets {
             usage: TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::TEXTURE_BINDING
                 | TextureUsages::COPY_DST,
-            view_formats: &[],
+            view_formats: &extra_views,
+        });
+        let scene_srgb_view = scene_tex.create_view(&TextureViewDescriptor {
+            label: Some("liquid_scene_srgb_view"),
+            format: Some(srgb_fmt),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
         });
         let scene_view = scene_tex.create_view(&TextureViewDescriptor {
             label: Some("liquid_scene_full_mip_view"),
@@ -86,13 +111,23 @@ impl OffscreenTargets {
                 usage: TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::TEXTURE_BINDING
                 | TextureUsages::COPY_DST,
-                view_formats: &[],
+                view_formats: &extra_views,
             });
             let view = tex.create_view(&TextureViewDescriptor::default());
             (tex, view)
         };
         let (sweep_old_tex, sweep_old_view) = mk_full("sweep_old_tex");
         let (sweep_new_tex, sweep_new_view) = mk_full("sweep_new_tex");
+        let sweep_old_srgb_view = sweep_old_tex.create_view(&TextureViewDescriptor {
+            label: Some("sweep_old_srgb_view"),
+            format: Some(srgb_fmt),
+            ..Default::default()
+        });
+        let sweep_new_srgb_view = sweep_new_tex.create_view(&TextureViewDescriptor {
+            label: Some("sweep_new_srgb_view"),
+            format: Some(srgb_fmt),
+            ..Default::default()
+        });
 
         let content_tex = device.create_texture(&TextureDescriptor {
             label: Some("liquid_content_tex"),
@@ -106,7 +141,7 @@ impl OffscreenTargets {
             dimension: TextureDimension::D2,
             format,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: &extra_views,
         });
         let content_view = content_tex.create_view(&TextureViewDescriptor::default());
 
@@ -118,6 +153,9 @@ impl OffscreenTargets {
             sweep_old_view,
             sweep_new_tex,
             sweep_new_view,
+            sweep_old_srgb_view,
+            sweep_new_srgb_view,
+            scene_srgb_view,
             content_tex,
             content_view,
         }
@@ -290,7 +328,7 @@ impl GpuContext {
             height,
             present_mode,
             alpha_mode,
-            view_formats: vec![],
+            view_formats: srgb_view_formats_vec(format),
             desired_maximum_frame_latency: 2,
             color_space: SurfaceColorSpace::Auto,
         };
