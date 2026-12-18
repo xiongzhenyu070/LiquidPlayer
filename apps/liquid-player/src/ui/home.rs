@@ -186,9 +186,9 @@ pub(super) fn build_efficiency_home(
             ]
         } else {
             [
-                item.primary_rgb[0] * 0.35 + 0.10,
-                item.primary_rgb[1] * 0.35 + 0.12,
-                item.primary_rgb[2] * 0.35 + 0.18,
+                item.primary_rgb[0] * 0.25 + 0.68,
+                item.primary_rgb[1] * 0.25 + 0.72,
+                item.primary_rgb[2] * 0.25 + 0.78,
                 0.20,
             ]
         };
@@ -381,9 +381,9 @@ pub(super) fn build_vinyl_coverflow(
         pal.surface
     } else {
         [
-            active.primary_rgb[0] * 0.25 + 0.10,
-            active.primary_rgb[1] * 0.25 + 0.12,
-            active.primary_rgb[2] * 0.25 + 0.18,
+            active.primary_rgb[0] * 0.25 + 0.68,
+            active.primary_rgb[1] * 0.25 + 0.72,
+            active.primary_rgb[2] * 0.25 + 0.78,
             0.24,
         ]
     };

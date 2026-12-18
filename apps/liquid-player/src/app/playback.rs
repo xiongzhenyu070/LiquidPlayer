@@ -13,7 +13,27 @@ use std::time::Instant;
 use winit::window::Fullscreen;
 
 impl LiquidPlayerApp {
+    pub(super) fn begin_preview_fade_out(&mut self, now: Instant) {
+        if self.preview.active_idx.is_some() && !self.preview.fading_out {
+            self.preview.fading_out = true;
+            self.preview.fade_out_started = Some(now);
+            let cur = if self.preview.last_applied_vol >= 0.0 {
+                self.preview.last_applied_vol
+            } else {
+                self.preview
+                    .saved_user_volume
+                    .unwrap_or(self.config.saved_volume)
+            };
+            self.preview.fade_out_from_vol = cur.clamp(0.0, 100.0);
+        }
+    }
+
     pub(super) fn stop_preview(&mut self) {
+        let restore_vol = self.preview.saved_user_volume.take();
+        self.preview.fading_out = false;
+        self.preview.fade_out_started = None;
+        self.preview.fade_out_from_vol = 0.0;
+        self.preview.last_applied_vol = -1.0;
         if self.preview.active_idx.take().is_some() {
             self.preview.started_at = None;
             self.preview.has_video_frame = false;
@@ -27,6 +47,13 @@ impl LiquidPlayerApp {
                 }
                 self.zero_copy_dims = (0, 0);
                 self.reset_video_ring_state();
+            }
+        }
+        if let (Some(vol), Some(ref mpv)) = (restore_vol, &self.mpv) {
+            mpv.set_volume(vol.clamp(0.0, 100.0));
+        }
+        if false {
+            if false {
             }
         }
     }

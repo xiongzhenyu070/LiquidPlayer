@@ -283,7 +283,7 @@ impl LiquidPlayerApp {
             WidgetId::FullscreenToggle => {
                 self.toggle_fullscreen();
             }
-            WidgetId::SeekBar | WidgetId::VolumeBar => {}
+            WidgetId::SeekBar | WidgetId::VolumeBar | WidgetId::SetGlassOpacityBar => {}
         }
     }
 
@@ -319,6 +319,23 @@ impl LiquidPlayerApp {
         }
     }
 
+
+    pub(super) fn update_glass_opacity_from_mouse(&mut self) {
+        let Some(r) = self.glass_opacity_bar_rect else {
+            return;
+        };
+        let pad = 8.0 * self.anim.dpi_scale.max(1.0);
+        let track_x = r.x + pad;
+        let track_w = (r.w - pad * 2.0).max(1.0);
+        let ratio = ((self.mouse_pos[0] - track_x) / track_w).clamp(0.0, 1.0);
+        let delta = ratio - self.config.glass_opacity;
+        self.anim.glass_opacity_vel_x =
+            (self.anim.glass_opacity_vel_x * 0.5 + delta * 14.0).clamp(-1.0, 1.0);
+        self.config.glass_opacity = ratio;
+        if let Some(ref w) = self.window {
+            w.request_redraw();
+        }
+    }
 
     pub(super) fn hit_test_widget(&self, px: f32, py: f32) -> Option<WidgetId> {
         let ui = self.last_ui.as_ref()?;

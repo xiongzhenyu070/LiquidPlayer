@@ -71,7 +71,7 @@ pub(crate) struct GlassGlobals {
     pub(crate) hdr_mode: f32,        // 0.0 = SDR, 1.0 = scRGB HDR
     pub(crate) sdr_white_scale: f32, // SDR=1.0; scRGB HDR=2.5 (约 200 nit 纸白)
     pub(crate) glass_clarity: f32,   // liquid=1.0, frosted=0.5, lite=0.0
-    pub(crate) _pad0: f32,
+    pub(crate) glass_opacity: f32,   // 0.0 (Clear) ..= 1.0 (Tinted/Frosted)
 }
 const _: () = assert!(size_of::<GlassGlobals>() == 48);
 
@@ -271,6 +271,7 @@ pub struct FrameScene<'a> {
     pub theme: GlassTheme,
     pub color_scheme: ColorScheme,
     pub glass_clarity: f32,
+    pub glass_opacity: f32,
     pub capture_sweep_old: bool,
     pub sweep: Option<SweepFrame>,
     pub content_clip_y: u32,

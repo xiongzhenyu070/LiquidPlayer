@@ -13,7 +13,7 @@ struct GlassGlobals {
     hdr_mode: f32,
     sdr_white_scale: f32,
     glass_clarity: f32,
-    _pad0: f32,
+    glass_opacity: f32,
 };
 
 struct GlassPanel {
@@ -85,6 +85,8 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
 
     let dpi = max(u_glob.dpi_scale, 1.0);
     let is_light = u_glob.light_mode > 0.5;
+    let is_candy = u_glob.theme_mode > 0.5;
+    let g_op = clamp(u_glob.glass_opacity, 0.0, 1.0);
     let hover = in.interaction.x;
     let center = in.rect.xy + in.rect.zw * 0.5;
     let half_sz = max(in.rect.zw * 0.5, vec2<f32>(1.0));
@@ -99,7 +101,7 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let shadow_blur = (12.0 + hover * 6.0) * dpi;
     let shadow_a = exp(-max(d_shadow, 0.0) / max(shadow_blur, 1.0))
         * (1.0 - box_mask)
-        * select(0.24 + hover * 0.14, 0.11 + hover * 0.09, is_light);
+        * select(0.20 + hover * 0.12, 0.08 + hover * 0.07, is_light);
 
     if (box_mask <= 0.001) {
         let sa = shadow_a * opacity;
@@ -123,23 +125,47 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let light_dir = normalize(vec2<f32>(-0.48, -0.88));
     let dir_spec = pow(max(dot(grad2, light_dir), 0.0), 2.0);
     let mouse_sheen = exp(-length(in.frag_px - u_glob.mouse_pos) / (150.0 * dpi)) * (0.14 + hover * 0.22);
+    let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
     let panel_v = clamp((local_p.y + half_sz.y) / max(in.rect.w, 1.0), 0.0, 1.0);
-    let top_gloss = pow(clamp(1.0 - panel_v * 1.6, 0.0, 1.0), 2.2) * (0.08 + hover * 0.05);
+    let top_gloss = pow(clamp(1.0 - panel_v * 1.7, 0.0, 1.0), 2.4) * (0.04 + g_op * 0.05 + hover * 0.04);
 
+    // Clean, non-muddy crystal body scaled smoothly by user `glass_opacity`
+    let candy_pastel = mix(vec3<f32>(0.68, 0.88, 1.0), vec3<f32>(0.96, 0.76, 1.0), panel_u);
     let base_col = select(
-        mix(vec3<f32>(0.12, 0.14, 0.20), in.tint.rgb, 0.22),
-        mix(vec3<f32>(0.97, 0.985, 1.0), in.tint.rgb, 0.12),
+        select(
+            mix(vec3<f32>(0.16, 0.19, 0.26), in.tint.rgb, 0.18),
+            mix(vec3<f32>(0.98, 0.99, 1.0), in.tint.rgb, 0.10),
+            is_light
+        ),
+        select(
+            mix(candy_pastel, vec3<f32>(0.95, 0.98, 1.0), 0.35),
+            mix(vec3<f32>(0.98, 0.99, 1.0), candy_pastel, 0.24),
+            is_light
+        ),
+        is_candy
+    );
+    let base_a = select(
+        0.04 + g_op * 0.30 + hover * 0.05,
+        0.05 + g_op * 0.36 + hover * 0.06,
         is_light
     );
-    let base_a = select(0.32 + hover * 0.10, 0.42 + hover * 0.12, is_light);
 
-    let spec_a = clamp(fresnel_rim * (0.28 + dir_spec * 0.48 + mouse_sheen + hover * 0.18) + top_gloss, 0.0, 0.85);
-    let line_a = outer_line * select(0.20 + hover * 0.14, 0.14 + hover * 0.10, is_light);
-    let line_col = select(vec3<f32>(0.92, 0.96, 1.0), vec3<f32>(0.12, 0.18, 0.30), is_light);
+    let spec_col = select(
+        vec3<f32>(1.0, 1.0, 1.0),
+        mix(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(1.0, 0.86, 1.0), panel_u),
+        is_candy
+    );
+    let spec_a = clamp(fresnel_rim * (0.26 + dir_spec * 0.48 + mouse_sheen + hover * 0.18) + top_gloss, 0.0, 0.82);
+    let line_a = outer_line * select(0.20 + hover * 0.14, 0.15 + hover * 0.10, is_light);
+    let line_col = select(
+        select(vec3<f32>(0.92, 0.96, 1.0), vec3<f32>(0.12, 0.18, 0.30), is_light),
+        select(vec3<f32>(0.84, 0.94, 1.0), vec3<f32>(0.36, 0.50, 0.76), is_light),
+        is_candy
+    );
 
     var rgb = base_col * base_a;
     var a = base_a;
-    rgb = vec3<f32>(1.0) * spec_a + rgb * (1.0 - spec_a);
+    rgb = spec_col * spec_a + rgb * (1.0 - spec_a);
     a = spec_a + a * (1.0 - spec_a);
     rgb = line_col * line_a + rgb * (1.0 - line_a);
     a = line_a + a * (1.0 - line_a);

@@ -224,7 +224,13 @@ impl LiquidPlayerApp {
                         };
 
                         if candidate != self.preview.candidate_idx {
-                            if self.preview.active_idx != candidate {
+                            if self.preview.active_idx == candidate && self.preview.fading_out {
+                                self.preview.fading_out = false;
+                                self.preview.fade_out_started = None;
+                            } else if self.preview.active_idx != candidate {
+                                self.begin_preview_fade_out(now);
+                            }
+                            if false {
                                 self.stop_preview();
                             }
                             self.preview.candidate_idx = candidate;
@@ -240,7 +246,15 @@ impl LiquidPlayerApp {
                             {
                                 if let Some(item) = self.library.items.get(cidx).cloned() {
                                     if let Some(ref mpv) = self.mpv {
+                                        if self.preview.saved_user_volume.is_none() {
+                                            self.preview.saved_user_volume =
+                                                Some(mpv.state_snapshot().volume.clamp(0.0, 100.0));
+                                        }
+                                        mpv.set_volume(0.0);
                                         if mpv.load_file(&item.path, None).is_ok() {
+                                            self.preview.fading_out = false;
+                                            self.preview.fade_out_started = None;
+                                            self.preview.last_applied_vol = 0.0;
                                             self.preview.active_idx = Some(cidx);
                                             self.preview.started_at = Some(now);
                                             self.preview.has_video_frame = false;
@@ -252,13 +266,52 @@ impl LiquidPlayerApp {
                             }
                         }
 
-                        if let (Some(aidx), Some(started)) =
+                        if self.preview.fading_out {
+                            let fade_start = self.preview.fade_out_started.unwrap_or(now);
+                            let t = (now.duration_since(fade_start).as_secs_f32() / 0.28).clamp(0.0, 1.0);
+                            let ease = 1.0 - (t * t * (3.0 - 2.0 * t));
+                            let vol = self.preview.fade_out_from_vol * (ease as f64);
+                            if let Some(ref mpv) = self.mpv {
+                                if (vol - self.preview.last_applied_vol).abs() > 0.35 || vol <= 0.05 {
+                                    mpv.set_volume(vol);
+                                    self.preview.last_applied_vol = vol;
+                                }
+                            }
+                            if t >= 1.0 || vol <= 0.05 {
+                                self.stop_preview();
+                            }
+                        } else if let (Some(aidx), Some(started)) =
                             (self.preview.active_idx, self.preview.started_at)
                         {
                             let dur_limit = Duration::from_secs(
                                 self.config.preview_duration_secs.max(1) as u64,
                             );
                             let elapsed_prev = now.duration_since(started);
+                            // Smooth cubic fade-in (0.45s) & pre-end fade-out (0.35s) for both Efficiency & Vinyl views
+                            {
+                                let elapsed_s = elapsed_prev.as_secs_f32();
+                                let limit_s = self.config.preview_duration_secs.max(1) as f32;
+                                let in_t = (elapsed_s / 0.45).clamp(0.0, 1.0);
+                                let in_gain = in_t * in_t * (3.0 - 2.0 * in_t);
+                                let out_t = ((limit_s - elapsed_s).max(0.0) / 0.35).clamp(0.0, 1.0);
+                                let out_gain = out_t * out_t * (3.0 - 2.0 * out_t);
+                                let target_vol = self
+                                    .preview
+                                    .saved_user_volume
+                                    .unwrap_or(self.config.saved_volume)
+                                    .clamp(0.0, 100.0);
+                                let vol = target_vol * (in_gain.min(out_gain) as f64);
+                                if let Some(ref mpv) = self.mpv {
+                                    if (vol - self.preview.last_applied_vol).abs() > 0.35
+                                        || (in_t >= 1.0
+                                            && out_t >= 1.0
+                                            && (self.preview.last_applied_vol - target_vol).abs() > 0.05)
+                                    {
+                                        mpv.set_volume(vol);
+                                        self.preview.last_applied_vol = vol;
+                                    }
+                                }
+                            }
                             if elapsed_prev >= dur_limit
                                 || (elapsed_prev > Duration::from_millis(500) && snap.eof_reached)
                             {
@@ -514,6 +567,12 @@ impl LiquidPlayerApp {
                     .find(|h| h.id == WidgetId::VolumeBar)
                     .map(|h| h.rect);
 
+                self.glass_opacity_bar_rect = built
+                    .hits
+                    .iter()
+                    .find(|h| h.id == WidgetId::SetGlassOpacityBar)
+                    .map(|h| h.rect);
+
                 let scene = FrameScene {
                     time: elapsed,
                     dpi_scale: dpi,
@@ -521,6 +580,7 @@ impl LiquidPlayerApp {
                     theme: self.anim.theme,
                     color_scheme: self.anim.color_scheme,
                     glass_clarity: self.config.glass_clarity(),
+                    glass_opacity: self.config.glass_opacity.clamp(0.0, 1.0),
                     capture_sweep_old,
                     sweep: active_sweep,
                     content_clip_y: built.content_clip_y,
@@ -550,7 +610,22 @@ impl LiquidPlayerApp {
 
                 // Keep continuous redraws while springs animate or turntable spins;
                 // during active video playback, `UserEvent::VideoFrameReady` wakes per frame.
+                let preview_fading = self.preview.active_idx.is_some()
+                    && (self.preview.fading_out
+                        || self
+                            .preview
+                            .started_at
+                            .map(|s| {
+                                let el = now.duration_since(s);
+                                let lim = Duration::from_secs(
+                                    self.config.preview_duration_secs.max(1) as u64,
+                                );
+                                el < Duration::from_millis(520)
+                                    || el + Duration::from_millis(420) >= lim
+                            })
+                            .unwrap_or(false));
                 let keep_animating = spring_active
+                    || preview_fading
                     || self.sweep_anim.is_some()
                     || self.anim.vinyl_spin_vel.value.abs() > 0.01
                     || !self.anim.vinyl_spin_vel.is_settled(1e-3);

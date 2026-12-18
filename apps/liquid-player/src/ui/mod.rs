@@ -79,12 +79,14 @@ pub struct UiAnimator {
     pub active_pressed: Option<WidgetId>,
     pub dragging_seek: bool,
     pub dragging_volume: bool,
+    pub dragging_glass_opacity: bool,
     pub dragging_carousel: bool,
     pub carousel_drag_last_x: f32,
     pub carousel_drag_moved: f32,
     pub seek_preview_ratio: f32,
     pub seek_vel_x: f32,
     pub vol_vel_x: f32,
+    pub glass_opacity_vel_x: f32,
 }
 
 impl UiAnimator {
@@ -129,12 +131,14 @@ impl UiAnimator {
             active_pressed: None,
             dragging_seek: false,
             dragging_volume: false,
+            dragging_glass_opacity: false,
             dragging_carousel: false,
             carousel_drag_last_x: 0.0,
             carousel_drag_moved: 0.0,
             seek_preview_ratio: 0.0,
             seek_vel_x: 0.0,
             vol_vel_x: 0.0,
+            glass_opacity_vel_x: 0.0,
         }
     }
 

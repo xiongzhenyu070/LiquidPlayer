@@ -17,6 +17,7 @@ pub struct AppConfig {
     pub saved_volume: f64,
     pub default_home_style: String,
     pub glass_quality: String,   // "liquid" | "frosted" | "lite"
+    pub glass_opacity: f32,      // 0.0 (清透 Clear) ..= 1.0 (柔光磨砂 Tinted)
     pub audio_passthrough: bool, // 杜比全景声/次时代音频源码直通
     pub audio_exclusive: bool,   // WASAPI 独占模式
     pub hdr_compute_peak: bool,  // HDR->SDR 动态峰值亮度计算
@@ -36,6 +37,7 @@ impl Default for AppConfig {
             saved_volume: 85.0,
             default_home_style: "efficiency".to_string(),
             glass_quality: "liquid".to_string(),
+            glass_opacity: 0.22,
             audio_passthrough: false,
             audio_exclusive: false,
             hdr_compute_peak: false,

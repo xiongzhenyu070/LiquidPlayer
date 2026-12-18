@@ -178,7 +178,7 @@ pub(super) fn build_settings_modal(
     if anim.settings_tab == 0 {
         let row_h = 52.0 * s;
         let row_gap = 8.0 * s;
-        let total_rows = 12usize;
+        let total_rows = 13usize;
         let total_h = (total_rows as f32) * row_h + ((total_rows - 1) as f32) * row_gap;
         anim.settings_max_scroll = (total_h - visible_h).max(0.0);
         let scroll_y = anim.settings_scroll.value.clamp(0.0, anim.settings_max_scroll);
@@ -195,7 +195,7 @@ pub(super) fn build_settings_modal(
             rp.blur_mix = 0.50;
             rp.shadow = 0.15;
             rp.tint_rgba = if pal.is_light {
-                [0.98, 0.99, 1.0, 0.52]
+                [0.98, 0.99, 1.0, 0.18]
             } else {
                 [0.11, 0.14, 0.21, 0.34]
             };
@@ -314,6 +314,59 @@ pub(super) fn build_settings_modal(
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "原生", "糖果", anim.theme == GlassTheme::Candy,
             );
+        }
+        y += row_h + row_gap;
+
+        // 2b. 液态玻璃不透明度（iOS 风格清透 <-> 柔光连续滑条）
+        if row_visible(y) {
+            let op_pct = (cfg.glass_opacity.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let slider_w = 136.0 * s;
+            let slider_h = 12.0 * s;
+            let pct_w = 40.0 * s;
+            let op_lbl_w = (body_w - slider_w - pct_w - 42.0 * s).max(110.0 * s);
+            push_row_bg(&mut *panels, y);
+            push_row_label(
+                &mut *labels,
+                y,
+                "液态玻璃不透明度",
+                "左滑清透通亮 · 右滑柔光磨砂（实时生效）",
+                op_lbl_w,
+            );
+            let track_x = body_x + body_w - slider_w - 14.0 * s;
+            let track_y = y + (row_h - slider_h) * 0.5;
+            let track_r = Rect::new(track_x, track_y, slider_w, slider_h);
+            let hv = anim.hover_val(WidgetId::SetGlassOpacityBar);
+            let mut track = GlassPanel::capsule(track_r, slider_h * 0.5);
+            track.layer = UiLayer::Overlay;
+            track.opacity = alpha;
+            track.hover = hv;
+            track.press = if anim.dragging_glass_opacity { 1.0 } else { 0.0 };
+            track.shadow = 0.16;
+            track.tint_rgba = pal.slider_track;
+            track.progress_fill = Some(cfg.glass_opacity.clamp(0.0, 1.0));
+            track.liquid_knob = anim.dragging_glass_opacity || hv > 0.12;
+            track.vel_x = anim.glass_opacity_vel_x;
+            panels.push(track);
+
+            labels.push(TextLabel {
+                layer: UiLayer::Overlay,
+                text: format!("{op_pct}%"),
+                x: track_x - pct_w - 6.0 * s,
+                y: y + (row_h - 16.0 * s) * 0.5,
+                max_w: pct_w,
+                max_h: 18.0 * s,
+                font_size: 11.5 * s,
+                line_height: 15.0 * s,
+                color: [tp[0], tp[1], tp[2], (240.0 * alpha) as u8],
+                bold: true,
+                centered: true,
+                clip_bounds: body_clip,
+            });
+            // Generous vertical hit region so dragging the slider feels effortless
+            hits.push(HitRegion {
+                id: WidgetId::SetGlassOpacityBar,
+                rect: Rect::new(track_x - 8.0 * s, y + 8.0 * s, slider_w + 16.0 * s, row_h - 16.0 * s),
+            });
         }
         y += row_h + row_gap;
 

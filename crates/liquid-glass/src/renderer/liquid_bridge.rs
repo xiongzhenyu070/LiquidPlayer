@@ -1,25 +1,28 @@
-use crate::renderer::{ColorScheme, FrameScene, GlassPanel, UiLayer};
+use crate::renderer::{ColorScheme, FrameScene, GlassPanel, GlassTheme, UiLayer};
 use liquid_rust::{Appearance, Color, Glass, Material, Rect as LrRect, Scene, Shadow, Shape};
 
 /// Builds a `liquid_rust::Scene` from our declarative `GlassPanel` list.
 ///
-/// Follows Apple iOS/macOS 26 Liquid Glass HIG:
+/// Follows Apple iOS/macOS Liquid Glass principles with continuous user-controlled
+/// `glass_opacity` (`0.0` crystal-clear Clear <-> `1.0` frosted Tinted):
 /// - Video playback (`is_video_mode = true`): `Material::clear()` with `adapt_to_content = true`
 ///   for crisp, real-time video refraction and adaptive luminance.
-/// - Library / Home (`is_video_mode = false`): `Material::regular()` tuned for crisp physical
-///   tactility over translucent Win11 Acrylic (visible floating shadow, specular rim, hairline).
-/// - Adjacent floating overlay controls share a `Container` for `smin_w` liquid edge fusion.
-/// - Calls `lr.physics = false; lr.update(0.0);` so newly constructed nodes settle immediately
-///   to `presence = 1.0` (our own O(1) analytic springs drive motion/hover/press/fade).
+/// - Library / Home (`is_video_mode = false`): smoothly interpolates optical frost & tint density
+///   from `glass_opacity`, keeping Fresnel specular, rim, hairline, and floating shadow crisp at
+///   all opacity levels so glass never looks milky at low opacity or invisible at 0%.
+/// - Skips fullscreen flat scrims (`corner_radius <= 0.5 && ior_strength <= 0.01`) so modal
+///   backdrops never turn the entire viewport into a muddy glass slab.
 pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel]) -> Scene {
     let mut lr = Scene::new();
     let is_dark = scene.color_scheme == ColorScheme::Dark;
+    let is_candy = scene.theme == GlassTheme::Candy;
     let clarity = scene.glass_clarity.clamp(0.0, 1.0);
+    let glass_op = scene.glass_opacity.clamp(0.0, 1.0);
 
     lr.appearance = Appearance {
         dark: is_dark,
-        // clarity=1.0 -> crystal-clear glass (0.08); lower clarity -> frostier
-        transparency: (1.0 - clarity) * 0.42 + 0.08,
+        // Continuous iOS-style Clear (0.04) <-> Tinted/Frosted (0.66) transparency control
+        transparency: (0.04 + glass_op * 0.46 + (1.0 - clarity) * 0.16).clamp(0.04, 0.70),
         reduce_transparency: false,
         increase_contrast: false,
         reduce_motion: false,
@@ -34,6 +37,10 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel]) 
 
     for p in panels {
         if p.layer != UiLayer::Overlay {
+            continue;
+        }
+        // Skip flat fullscreen modal scrims (handled cleanly by ui_overlay without glass refraction)
+        if p.corner_radius <= 0.5 && p.ior_strength <= 0.01 {
             continue;
         }
         let opacity = p.opacity.clamp(0.0, 1.0);
@@ -59,56 +66,64 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel]) 
         };
 
         let mut mat = if scene.is_video_mode {
-            if w > 220.0 && h < 88.0 {
+            let mut m = if w > 220.0 && h < 88.0 {
                 Material::clear_bar()
             } else {
                 Material::clear()
-            }
+            };
+            m.frost = (0.03 + glass_op * 0.38).clamp(0.03, 0.45);
+            m
         } else {
-            let mut reg = Material::regular();
-            // Boost tactile Apple macOS 26 glass definition so floating pills read cleanly
-            // over bright translucent Light Acrylic without ever looking muddy or invisible.
+            // Start from crystal-clear optical glass and scale frost smoothly with `glass_opacity`
+            // so default Liquid Glass is genuinely clear instead of washed-out milky white.
+            let mut reg = Material::clear();
+            reg.frost = (0.03 + glass_op * 0.52 + (1.0 - clarity) * 0.14).clamp(0.03, 0.68);
             if !is_dark {
-                reg.specular = 0.44;
+                reg.specular = 0.46;
+                reg.rim = 0.22;
+                reg.rim_shade = 0.05 + glass_op * 0.04;
+                reg.hairline = 0.28;
+                reg.edge = 0.30;
+                reg.shadow = Shadow {
+                    offset_y: 5.0,
+                    blur: 13.0,
+                    opacity: 0.08 + glass_op * 0.05,
+                };
+            } else {
+                reg.specular = 0.42;
                 reg.rim = 0.20;
-                reg.rim_shade = 0.08;
-                reg.hairline = 0.30;
+                reg.rim_shade = 0.06;
+                reg.hairline = 0.26;
                 reg.edge = 0.28;
                 reg.shadow = Shadow {
                     offset_y: 6.0,
-                    blur: 14.0,
-                    opacity: 0.11,
-                };
-            } else {
-                reg.specular = 0.38;
-                reg.rim = 0.19;
-                reg.hairline = 0.26;
-                reg.shadow = Shadow {
-                    offset_y: 7.0,
-                    blur: 16.0,
-                    opacity: 0.16,
+                    blur: 15.0,
+                    opacity: 0.14 + glass_op * 0.06,
                 };
             }
             reg
         };
 
-        // Apply subtle OKLab tint for chromatic CTAs AND highlighted active pills
+        // Apply clean luminous OKLab tint ONLY to genuine chromatic CTAs / active accent pills,
+        // keeping Candy theme sparkling and free of muddy gray washes.
         let [tr, tg, tb, ta] = p.tint_rgba;
         let chroma = (tr - tg).abs().max((tg - tb).abs()).max((tr - tb).abs());
-        if chroma > 0.12 && ta > 0.12 {
-            let tint_a = (ta * 0.65 * opacity).clamp(0.08, 0.42);
+        let luma = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
+        let tint_density = 0.42 + glass_op * 0.58;
+        if chroma > 0.18 && ta > 0.22 && (!is_candy || luma > 0.42) {
+            let tint_a = (ta * 0.48 * tint_density * opacity).clamp(0.06, 0.32);
             mat = mat.tint(Color {
                 r: tr,
                 g: tg,
                 b: tb,
                 a: tint_a,
             });
-        } else if !scene.is_video_mode && ta > 0.24 && w < 200.0 {
+        } else if !scene.is_video_mode && ta > 0.24 && w < 200.0 && !is_candy {
             // Subtle tactile highlight for active segmented tabs (e.g. 效率视图 / 原生)
             let active_col = if is_dark {
-                Color { r: 0.72, g: 0.80, b: 0.96, a: 0.16 * opacity }
+                Color { r: 0.72, g: 0.82, b: 0.98, a: 0.13 * tint_density * opacity }
             } else {
-                Color { r: 0.20, g: 0.42, b: 0.88, a: 0.11 * opacity }
+                Color { r: 0.18, g: 0.46, b: 0.94, a: 0.10 * tint_density * opacity }
             };
             mat = mat.tint(active_col);
         }
@@ -144,7 +159,8 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel]) 
 
         lr.add(glass);
 
-        // When dragging a progress/volume bar, spawn a real refracting liquid-lens thumb!
+        // When dragging or hovering a slider (progress, volume, glass opacity), spawn a real
+        // refracting liquid-lens thumb!
         if let Some(prog) = p.progress_fill {
             if p.liquid_knob {
                 let knob_x = rx + w * prog.clamp(0.0, 1.0);

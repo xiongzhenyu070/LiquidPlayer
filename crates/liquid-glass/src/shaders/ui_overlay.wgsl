@@ -11,7 +11,7 @@ struct GlassGlobals {
     hdr_mode: f32,
     sdr_white_scale: f32,
     glass_clarity: f32,
-    _pad0: f32,
+    glass_opacity: f32,
 };
 
 struct GlassPanel {
@@ -246,34 +246,59 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     let back_spec = pow(max(dot(grad2, -light_dir), 0.0), 2.6) * 0.48;
     let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
     let mouse_sheen = exp(-mouse_dist / (135.0 * dpi)) * (0.16 + hover * 0.24);
+    let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
     let panel_v = clamp((local_p.y + half_sz.y) / max(in.rect.w, 1.0), 0.0, 1.0);
-    let top_gloss = pow(clamp(1.0 - panel_v * 1.85, 0.0, 1.0), 2.4) * (0.08 + hover * 0.05);
+    let is_candy = u_glob.theme_mode > 0.5;
+    let g_op = clamp(u_glob.glass_opacity, 0.0, 1.0);
 
-    // Give small buttons, pills & large modals (e.g. Settings) a subtle luminous crystal body + unmistakable rim
+    // Fullscreen modal scrim: clean light dim without glass rim or white haze
+    let is_fullscreen_scrim = radius < 1.0 && in.rect.z > u_glob.screen_size.x * 0.85;
+    if (is_fullscreen_scrim) {
+        let scrim_a = select(0.28, 0.14, is_light) * opacity;
+        let scrim_col = select(vec3<f32>(0.02, 0.03, 0.06), vec3<f32>(0.90, 0.93, 0.98), is_light);
+        return vec4<f32>(scrim_col * scrim_a, scrim_a);
+    }
+
+    let top_gloss = pow(clamp(1.0 - panel_v * 1.9, 0.0, 1.0), 2.5) * (0.04 + g_op * 0.05 + hover * 0.04);
+
+    // User-tunable iOS-style Clear <-> Tinted body density (minimal white haze by default!)
     let is_small_btn = min(in.rect.z, in.rect.w) < 46.0 * dpi;
     let is_modal = min(in.rect.z, in.rect.w) > 220.0 * dpi;
     let body_tint_a = select(
-        select(0.06, 0.14, is_modal) + select(0.0, 0.06, is_small_btn) + hover * 0.08 + press * 0.06,
-        select(0.16, 0.34, is_modal) + select(0.0, 0.12, is_small_btn) + hover * 0.10 + press * 0.06,
+        select(g_op * 0.16, 0.06 + g_op * 0.28, is_modal) + select(0.0, 0.015 + g_op * 0.05, is_small_btn) + hover * 0.05 + press * 0.04,
+        select(g_op * 0.24, 0.08 + g_op * 0.36, is_modal) + select(0.0, 0.025 + g_op * 0.07, is_small_btn) + hover * 0.06 + press * 0.04,
         is_light
     );
-    let body_col = select(vec3<f32>(0.90, 0.94, 1.0), vec3<f32>(1.0, 1.0, 1.0), is_light);
+    let candy_tint = mix(vec3<f32>(0.76, 0.90, 1.0), vec3<f32>(0.98, 0.80, 1.0), panel_u);
+    let body_col = select(
+        select(vec3<f32>(0.86, 0.92, 1.0), vec3<f32>(1.0, 1.0, 1.0), is_light),
+        mix(vec3<f32>(0.97, 0.99, 1.0), candy_tint, 0.28),
+        is_candy
+    );
 
     let spec_a = clamp(
-        fresnel_rim * (select(0.24, 0.36, is_light) + dir_spec * 0.52 + back_spec * 0.24 + mouse_sheen + hover * 0.20)
+        fresnel_rim * (select(0.24, 0.32, is_light) + dir_spec * 0.50 + back_spec * 0.22 + mouse_sheen + hover * 0.18)
         + top_gloss,
         0.0,
-        0.92
+        0.88
     );
-    let spec_col = vec3<f32>(1.0, 1.0, 1.0);
+    let spec_col = select(
+        vec3<f32>(1.0, 1.0, 1.0),
+        mix(vec3<f32>(0.80, 0.94, 1.0), vec3<f32>(1.0, 0.86, 1.0), panel_u),
+        is_candy
+    );
 
-    // Subtle dark-slate outer hairline in Light mode so circular buttons & modals have crisp definition
+    // Crisp outer hairline so circular buttons & modals stay unmistakable even at 0% glass opacity
     let line_a = outer_hairline * select(
-        0.16 + hover * 0.14,
-        select(0.16, 0.24, is_small_btn) + hover * 0.12,
+        0.18 + hover * 0.14,
+        select(0.15, 0.22, is_small_btn) + hover * 0.12,
         is_light
     );
-    let line_col = select(vec3<f32>(0.88, 0.93, 1.0), vec3<f32>(0.10, 0.16, 0.28), is_light);
+    let line_col = select(
+        select(vec3<f32>(0.88, 0.94, 1.0), vec3<f32>(0.10, 0.16, 0.28), is_light),
+        select(vec3<f32>(0.84, 0.94, 1.0), vec3<f32>(0.34, 0.48, 0.76), is_light),
+        is_candy
+    );
 
     var out_rgb = body_col * body_tint_a;
     var out_a = body_tint_a;

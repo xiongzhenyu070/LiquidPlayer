@@ -1031,7 +1031,7 @@ impl LiquidRenderer {
             hdr_mode: if ctx.hdr_active { 1.0 } else { 0.0 },
             sdr_white_scale: if ctx.hdr_active { 2.5 } else { 1.0 },
             glass_clarity: scene.glass_clarity,
-            _pad0: 0.0,
+            glass_opacity: scene.glass_opacity.clamp(0.0, 1.0),
         };
         ctx.queue
             .write_buffer(&self.glass_globals_buf, 0, bytemuck::bytes_of(&globals));

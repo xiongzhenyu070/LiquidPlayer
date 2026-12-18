@@ -120,6 +120,11 @@ struct PreviewState {
     started_at: Option<Instant>,
     finished_idx: Option<usize>,
     has_video_frame: bool,
+    fading_out: bool,
+    fade_out_started: Option<Instant>,
+    fade_out_from_vol: f64,
+    saved_user_volume: Option<f64>,
+    last_applied_vol: f64,
 }
 
 impl PreviewState {
@@ -131,6 +136,11 @@ impl PreviewState {
             started_at: None,
             finished_idx: None,
             has_video_frame: false,
+            fading_out: false,
+            fade_out_started: None,
+            fade_out_from_vol: 0.0,
+            saved_user_volume: None,
+            last_applied_vol: -1.0,
         }
     }
 }
@@ -170,6 +180,7 @@ pub struct LiquidPlayerApp {
     hovered_widget: Option<WidgetId>,
     seek_bar_rect: Option<Rect>,
     vol_bar_rect: Option<Rect>,
+    glass_opacity_bar_rect: Option<Rect>,
     last_ui: Option<BuiltUi>,
     event_proxy: EventLoopProxy<UserEvent>,
 
@@ -274,6 +285,7 @@ impl LiquidPlayerApp {
             hovered_widget: None,
             seek_bar_rect: None,
             vol_bar_rect: None,
+            glass_opacity_bar_rect: None,
             last_ui: None,
             event_proxy,
             mpv: None,
@@ -468,6 +480,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
 
                 if self.anim.dragging_seek {
                     self.update_seek_from_mouse(false);
+                } else if self.anim.dragging_glass_opacity {
+                    self.update_glass_opacity_from_mouse();
                 } else if self.anim.dragging_volume {
                     self.update_volume_from_mouse();
                 } else if self.anim.dragging_carousel && !self.library.items.is_empty() {
@@ -525,6 +539,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     Some(WidgetId::SeekBar) => {
                         self.anim.dragging_seek = true;
                         self.update_seek_from_mouse(true);
+                        return;
+                    }
+                    Some(WidgetId::SetGlassOpacityBar) => {
+                        self.anim.dragging_glass_opacity = true;
+                        self.update_glass_opacity_from_mouse();
                         return;
                     }
                     Some(WidgetId::VolumeBar) => {
@@ -603,6 +622,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 if self.anim.dragging_volume {
                     self.anim.dragging_volume = false;
                     self.persist_volume_if_needed();
+                }
+                if self.anim.dragging_glass_opacity {
+                    self.anim.dragging_glass_opacity = false;
+                    self.anim.glass_opacity_vel_x = 0.0;
+                    self.config.save();
                 }
 
                 let was_carousel_drag =

@@ -27,6 +27,7 @@ pub enum WidgetId {
     SetToggleRememberVol,
     SetToggleDefaultHome,
     SetGlassQuality(u8),
+    SetGlassOpacityBar,
     SetTogglePassthrough,
     SetToggleExclusive,
     SetToggleHdrPeak,
