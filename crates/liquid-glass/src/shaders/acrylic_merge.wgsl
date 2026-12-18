@@ -18,10 +18,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 // Extracts `liquid-rust`'s exact premultiplied glass + shadow contribution in linear space
 // and composites it over the real translucent `scene_tex`:
-// - Over empty Win11 Acrylic (low `s.a`): honors `glass_opacity` directly so Top Bar, buttons,
-//   and modals are genuinely crystal-clear translucent glass at low opacity and frosted at high.
+// - Over empty Win11 Acrylic (low `s.a`): scales all the way down to 0.0 at `glass_opacity == 0`
+//   so the real live Win11 Acrylic shines through with zero milky white slab.
 // - Over scrolling video cards or playing video (high `s.a`): smoothly ramps to 1.0 for full
-//   real-time optical refraction.
+//   real-time optical Snell refraction & chromatic dispersion.
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
@@ -37,8 +37,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let glass_col_srgb = pow(glass_col_lin, vec3<f32>(1.0 / 2.2));
 
     let glass_op = clamp(u_bridge.y, 0.0, 1.0);
-    let empty_strength = mix(0.18, 0.86, glass_op);
-    let content_presence = smoothstep(0.28, 0.82, s.a);
+    let empty_strength = pow(glass_op, 1.15) * 0.72;
+    let content_presence = smoothstep(0.18, 0.72, s.a);
     let glass_strength = mix(empty_strength, 1.0, content_presence);
     let eff_a = clamp(g_lin.a * glass_strength, 0.0, 1.0);
     let out_rgb = glass_col_srgb * eff_a + s.rgb * (1.0 - eff_a);

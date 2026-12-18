@@ -1,6 +1,58 @@
 use winit::window::Window;
 
 #[cfg(target_os = "windows")]
+mod win32_frameless {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_ERASEBKGND, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCPAINT, WNDPROC,
+    };
+
+    static HOOKED_HWND: AtomicIsize = AtomicIsize::new(0);
+    static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+    unsafe extern "system" fn frameless_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            // Claim 100% of the window rect as client area so Windows NEVER reserves or paints
+            // a classic Win7/Basic non-client titlebar or system caption buttons.
+            WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+            // Suppress all legacy GDI non-client frame painting & caption redraws on focus/title changes.
+            WM_NCPAINT => return LRESULT(0),
+            WM_NCACTIVATE => return LRESULT(1),
+            // Never let GDI paint an opaque white background behind our translucent DirectComposition swapchain.
+            WM_ERASEBKGND => return LRESULT(1),
+            _ => {}
+        }
+
+        let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+        if orig != 0 {
+            let proc_fn: WNDPROC = Some(std::mem::transmute(orig));
+            CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam)
+        } else {
+            LRESULT(0)
+        }
+    }
+
+    pub unsafe fn ensure_frameless_hook(hwnd: HWND) {
+        let raw = hwnd.0 as isize;
+        if HOOKED_HWND.load(Ordering::Acquire) == raw {
+            return;
+        }
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, frameless_wndproc as *const () as isize);
+        if prev != 0 {
+            ORIG_WNDPROC.store(prev, Ordering::Release);
+            HOOKED_HWND.store(raw, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn apply_window_theme(window: &Window, is_dark: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
@@ -40,7 +92,7 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetClassLongPtrW, SetWindowLongW, SetWindowPos, GCLP_HBRBACKGROUND,
         GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WS_CAPTION, WS_SYSMENU,
+        WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_SYSMENU,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -54,15 +106,17 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     let rounded = !window.is_maximized() && window.fullscreen().is_none();
 
     unsafe {
-        // Clear any default GDI class background brush so Win32 never paints an opaque white
-        // rectangle behind our translucent DirectComposition swapchain (e.g. during MP3 playback).
+        // 1. Install WndProc hook first so WM_NCCALCSIZE / WM_NCPAINT / WM_NCACTIVATE / WM_ERASEBKGND
+        //    can NEVER paint a classic Win7 Basic titlebar or opaque GDI background.
+        win32_frameless::ensure_frameless_hook(hwnd);
+
+        // 2. Clear any default GDI class background brush.
         let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, 0);
 
-        // Strip WS_CAPTION | WS_SYSMENU BEFORE extending DWM frame so Win11 DWM never paints
-        // ghost Win7-style non-client titlebar / minimize / maximize / close buttons behind our
-        // transparent DirectComposition swapchain. Keep WS_THICKFRAME for edge resizing & snap.
+        // 3. Strip all non-client titlebar/border style bits while preserving WS_THICKFRAME
+        //    for smooth edge resizing & Win11 Aero Snap.
         let style = GetWindowLongW(hwnd, GWL_STYLE);
-        let strip_bits = (WS_CAPTION.0 | WS_SYSMENU.0) as i32;
+        let strip_bits = (WS_CAPTION.0 | WS_SYSMENU.0 | WS_DLGFRAME.0 | WS_BORDER.0) as i32;
         if (style & strip_bits) != 0 {
             let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip_bits);
             let _ = SetWindowPos(

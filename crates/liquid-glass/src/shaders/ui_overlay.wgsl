@@ -102,7 +102,7 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
     var d = 1e5;
 
     if (icon_id == 1) {
-        let pr = vec2<f32>(p.y, -(p.x - 0.08));
+        let pr = vec2<f32>(p.y, p.x + 0.06);
         d = sd_triangle_equilateral(pr, 0.50) - 0.05;
     } else if (icon_id == 2) {
         let d1 = sd_round_box(p - vec2<f32>(-0.24, 0.0), vec2<f32>(0.11, 0.46), 0.06);
@@ -196,10 +196,10 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
         d = min(ring, teeth);
     } else if (icon_id == 19) {
         let bar = sd_round_box(p - vec2<f32>(-0.34, 0.0), vec2<f32>(0.07, 0.38), 0.04);
-        let tri = sd_triangle_equilateral(vec2<f32>(-p.y, p.x - 0.14), 0.36) - 0.04;
+        let tri = sd_triangle_equilateral(vec2<f32>(-p.y, -(p.x - 0.14)), 0.36) - 0.04;
         d = min(bar, tri);
     } else if (icon_id == 20) {
-        let tri = sd_triangle_equilateral(vec2<f32>(p.y, -(p.x + 0.14)), 0.36) - 0.04;
+        let tri = sd_triangle_equilateral(vec2<f32>(p.y, p.x + 0.14), 0.36) - 0.04;
         let bar = sd_round_box(p - vec2<f32>(0.34, 0.0), vec2<f32>(0.07, 0.38), 0.04);
         d = min(tri, bar);
     }
@@ -240,19 +240,39 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
            - sd_round_box(local_p - vec2<f32>(0.0, eps), half_sz, radius);
     let grad2 = normalize(vec2<f32>(gx, gy) + vec2<f32>(1e-5, 0.0));
 
-    // 1. Sculpted Apple Liquid Glass Fresnel bevel, hairline outline & pointer sheen
+    // 1. Real-time optical Liquid Glass Fresnel bevel: live cursor incidence + scene-reactive refraction tint
     let dist_in = max(-d_box, 0.0);
     let fresnel_rim = exp(-dist_in / (1.55 * dpi));
     let outer_hairline = exp(-dist_in / (0.85 * dpi));
-    let light_dir = normalize(vec2<f32>(-0.52, -0.85));
-    let dir_spec = pow(max(dot(grad2, light_dir), 0.0), 2.1);
-    let back_spec = pow(max(dot(grad2, -light_dir), 0.0), 2.6) * 0.48;
+    let to_mouse = u_glob.mouse_pos - center;
+    let mouse_dir = normalize(to_mouse + vec2<f32>(0.001, -0.001));
     let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
-    let mouse_sheen = exp(-mouse_dist / (135.0 * dpi)) * (0.16 + hover * 0.24);
+    let mouse_prox = exp(-mouse_dist / (180.0 * dpi));
+    let live_light = normalize(mix(vec2<f32>(-0.36, -0.92), mouse_dir, 0.35 + mouse_prox * 0.58));
+    let dir_spec = pow(max(dot(grad2, live_light), 0.0), 2.5);
+    let back_spec = pow(max(dot(grad2, -live_light), 0.0), 3.0) * 0.50;
+    let mouse_sheen = mouse_prox * (0.14 + hover * 0.26);
     let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
     let panel_v = clamp((local_p.y + half_sz.y) / max(in.rect.w, 1.0), 0.0, 1.0);
     let is_candy = u_glob.theme_mode > 0.5;
     let g_op = clamp(u_glob.glass_opacity, 0.0, 1.0);
+
+    // Sample live underlying scene luminance & refracted edge chroma so specular reacts to real content
+    let frag_uv = clamp(in.frag_px * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995));
+    let refr_uv = clamp((in.frag_px - grad2 * (4.5 * dpi)) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995));
+    let bg_live = textureSampleLevel(scene_tex, linear_sampler, refr_uv, 0.0);
+    let bg_has_content = smoothstep(0.15, 0.65, bg_live.a);
+    let bg_rgb = bg_live.rgb / max(bg_live.a, 0.05);
+    let bg_luma = select(
+        select(0.18, 0.84, is_light),
+        dot(clamp(bg_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722)),
+        bg_has_content > 0.5
+    );
+    let bg_chroma = select(
+        0.0,
+        max(bg_rgb.r, max(bg_rgb.g, bg_rgb.b)) - min(bg_rgb.r, min(bg_rgb.g, bg_rgb.b)),
+        bg_has_content > 0.5
+    );
 
     // Fullscreen modal scrim: clean light dim without glass rim or white haze
     let is_fullscreen_scrim = radius < 1.0 && in.rect.z > u_glob.screen_size.x * 0.85;
@@ -262,45 +282,48 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(scrim_col * scrim_a, scrim_a);
     }
 
-    let top_gloss = pow(clamp(1.0 - panel_v * 1.9, 0.0, 1.0), 2.5) * (0.04 + g_op * 0.05 + hover * 0.04);
-
-    // User-tunable iOS-style Clear <-> Tinted body density (minimal white haze by default!)
+    // Strictly 0.0 milky interior fill & top_gloss when glass_opacity == 0% (pure crystal clarity!)
+    let top_gloss = pow(clamp(1.0 - panel_v * 2.1, 0.0, 1.0), 2.8) * (g_op * 0.06 + hover * 0.035);
     let is_small_btn = min(in.rect.z, in.rect.w) < 46.0 * dpi;
     let is_modal = min(in.rect.z, in.rect.w) > 220.0 * dpi;
+    let op_curve = pow(g_op, 1.15);
     let body_tint_a = select(
-        select(g_op * 0.16, 0.06 + g_op * 0.28, is_modal) + select(0.0, 0.015 + g_op * 0.05, is_small_btn) + hover * 0.05 + press * 0.04,
-        select(g_op * 0.24, 0.08 + g_op * 0.36, is_modal) + select(0.0, 0.025 + g_op * 0.07, is_small_btn) + hover * 0.06 + press * 0.04,
+        select(op_curve * 0.22, op_curve * 0.34, is_modal) + select(0.0, op_curve * 0.06, is_small_btn) + hover * 0.04 + press * 0.035,
+        select(op_curve * 0.26, op_curve * 0.38, is_modal) + select(0.0, op_curve * 0.07, is_small_btn) + hover * 0.045 + press * 0.035,
         is_light
     );
     let candy_tint = mix(vec3<f32>(0.76, 0.90, 1.0), vec3<f32>(0.98, 0.80, 1.0), panel_u);
     let body_col = select(
         select(vec3<f32>(0.86, 0.92, 1.0), vec3<f32>(1.0, 1.0, 1.0), is_light),
-        mix(vec3<f32>(0.97, 0.99, 1.0), candy_tint, 0.28),
+        mix(vec3<f32>(0.97, 0.99, 1.0), candy_tint, 0.32),
         is_candy
     );
 
+    // Dynamic prism & scene-colored specular: vivid chromatic caustics over color/dark,
+    // restrained crystal glint (never milky white fog!) over bright solid backgrounds
+    let edge_phase = 0.5 + 0.5 * sin(atan2(grad2.y, grad2.x) * 2.0 + u_glob.time * 0.4 + mouse_prox * 2.4);
+    let prism_spec = mix(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(1.0, 0.86, 0.98), edge_phase);
+    let scene_tinted_spec = mix(prism_spec, clamp(bg_rgb * 0.55 + vec3<f32>(0.45), vec3<f32>(0.0), vec3<f32>(1.0)), bg_has_content * clamp(bg_chroma * 1.4, 0.0, 0.72));
+    let bright_damp = 1.0 - smoothstep(0.62, 0.92, bg_luma) * 0.42;
     let spec_a = clamp(
-        fresnel_rim * (select(0.24, 0.32, is_light) + dir_spec * 0.50 + back_spec * 0.22 + mouse_sheen + hover * 0.18)
+        fresnel_rim * (0.14 + dir_spec * 0.56 + back_spec * 0.28 + mouse_sheen + hover * 0.18) * bright_damp
         + top_gloss,
         0.0,
-        0.88
+        0.86
     );
     let spec_col = select(
-        vec3<f32>(1.0, 1.0, 1.0),
-        mix(vec3<f32>(0.80, 0.94, 1.0), vec3<f32>(1.0, 0.86, 1.0), panel_u),
+        scene_tinted_spec,
+        mix(scene_tinted_spec, candy_tint, 0.40),
         is_candy
     );
 
-    // Crisp outer hairline so circular buttons & modals stay unmistakable even at 0% glass opacity
-    let line_a = outer_hairline * select(
-        0.18 + hover * 0.14,
-        select(0.15, 0.22, is_small_btn) + hover * 0.12,
-        is_light
-    );
-    let line_col = select(
-        select(vec3<f32>(0.88, 0.94, 1.0), vec3<f32>(0.10, 0.16, 0.28), is_light),
-        select(vec3<f32>(0.84, 0.94, 1.0), vec3<f32>(0.34, 0.48, 0.76), is_light),
-        is_candy
+    // Crisp outer optical hairline: adapts live to underlying luminance so edges stay clear on both bright & dark
+    let dark_edge_mix = smoothstep(0.48, 0.72, bg_luma);
+    let line_a = outer_hairline * (0.16 + dark_edge_mix * 0.06 + select(0.0, 0.06, is_small_btn) + hover * 0.12);
+    let line_col = mix(
+        select(vec3<f32>(0.90, 0.96, 1.0), vec3<f32>(0.84, 0.94, 1.0), is_candy),
+        select(vec3<f32>(0.10, 0.16, 0.28), vec3<f32>(0.30, 0.44, 0.74), is_candy),
+        dark_edge_mix
     );
 
     var out_rgb = body_col * body_tint_a;
