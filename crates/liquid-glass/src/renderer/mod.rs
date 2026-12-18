@@ -64,6 +64,13 @@ pub struct LiquidRenderer {
     glass_globals_buf: Buffer,
     glass_instance_buf: Buffer,
     glass_bg: BindGroup,
+    acrylic_prepare_bgl: BindGroupLayout,
+    acrylic_prepare_pipeline: RenderPipeline,
+    acrylic_bridge_buf: Buffer,
+    acrylic_prepare_bg: BindGroup,
+    acrylic_merge_bgl: BindGroupLayout,
+    acrylic_merge_pipeline: RenderPipeline,
+    acrylic_merge_bg: BindGroup,
 
     // Pass 5 (on-demand only): Glass-Sweep full-screen theme transition
     sweep_bgl: BindGroupLayout,
@@ -452,6 +459,98 @@ impl LiquidRenderer {
             ctx,
         );
 
+        // --- Pass 2a/2b: Win11 Acrylic <-> liquid-rust Alpha-Preserving Bridge ---
+        let acrylic_prepare_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("acrylic_prepare_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_prepare.wgsl").into()),
+        });
+        let acrylic_prepare_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("acrylic_prepare_bgl"),
+            entries: &[
+                Self::tex_bgl_entry(0),
+                Self::uniform_bgl_entry(1, false, 16),
+            ],
+        });
+        let acrylic_prepare_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("acrylic_prepare_pl"),
+            bind_group_layouts: &[Some(&acrylic_prepare_bgl)],
+            immediate_size: 0,
+        });
+        let acrylic_prepare_pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &acrylic_prepare_pl,
+            &acrylic_prepare_shader,
+            "vs_main",
+            "fs_main",
+            target_format,
+            None,
+        );
+        let acrylic_bridge_buf = device.create_buffer(&BufferDescriptor {
+            label: Some("acrylic_bridge_uniform_buf"),
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let acrylic_prepare_bg = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("acrylic_prepare_bg"),
+            layout: &acrylic_prepare_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: acrylic_bridge_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let acrylic_merge_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("acrylic_merge_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_merge.wgsl").into()),
+        });
+        let acrylic_merge_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("acrylic_merge_bgl"),
+            entries: &[
+                Self::tex_bgl_entry(0),
+                Self::tex_bgl_entry(1),
+                Self::tex_bgl_entry(2),
+            ],
+        });
+        let acrylic_merge_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("acrylic_merge_pl"),
+            bind_group_layouts: &[Some(&acrylic_merge_bgl)],
+            immediate_size: 0,
+        });
+        let acrylic_merge_pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &acrylic_merge_pl,
+            &acrylic_merge_shader,
+            "vs_main",
+            "fs_main",
+            target_format,
+            None,
+        );
+        let acrylic_merge_bg = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("acrylic_merge_bg"),
+            layout: &acrylic_merge_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&ctx.targets.content_srgb_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&ctx.targets.glass_out_srgb_view),
+                },
+            ],
+        });
+
         // --- Pass 4: Glyphon GPU Typography ---
         let font_system = FontSystem::new();
         let preferred_candidates = [
@@ -520,6 +619,13 @@ impl LiquidRenderer {
             glass_globals_buf,
             glass_instance_buf,
             glass_bg,
+            acrylic_prepare_bgl,
+            acrylic_prepare_pipeline,
+            acrylic_bridge_buf,
+            acrylic_prepare_bg,
+            acrylic_merge_bgl,
+            acrylic_merge_pipeline,
+            acrylic_merge_bg,
             sweep_bgl,
             sweep_pipeline,
             sweep_uniform_buf,
@@ -541,6 +647,38 @@ impl LiquidRenderer {
     }
 
     pub fn notify_resized(&mut self, ctx: &GpuContext) {
+        self.acrylic_prepare_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("acrylic_prepare_bg"),
+            layout: &self.acrylic_prepare_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: self.acrylic_bridge_buf.as_entire_binding(),
+                },
+            ],
+        });
+        self.acrylic_merge_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("acrylic_merge_bg"),
+            layout: &self.acrylic_merge_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::TextureView(&ctx.targets.content_srgb_view),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::TextureView(&ctx.targets.glass_out_srgb_view),
+                },
+            ],
+        });
         let (down_steps, passthrough_bg) = Self::build_blur_chain(
             &ctx.device,
             &self.blur_bgl,
@@ -1066,19 +1204,80 @@ impl LiquidRenderer {
                 };
 
                 let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels);
-                self.liquid_engine.render(
-                    &ctx.device,
-                    &ctx.queue,
-                    &mut encoder,
-                    &liquid_rust::Frame {
-                        content: &ctx.targets.scene_srgb_view,
-                        target: target_srgb_view,
-                        size: (sw_w, sw_h),
-                        scale: scene.dpi_scale.max(1.0),
-                        content_changed: true,
-                    },
-                    &lr_scene,
-                );
+                if !scene.is_video_mode && ctx.transparent_active {
+                    let is_light = if scene.color_scheme == ColorScheme::Light { 1.0_f32 } else { 0.0_f32 };
+                    let bridge_u: [f32; 4] = [is_light, 0.0, 0.0, 0.0];
+                    ctx.queue.write_buffer(&self.acrylic_bridge_buf, 0, bytemuck::bytes_of(&bridge_u));
+                    {
+                        let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                            label: Some("pass2a_acrylic_prepare"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view: &ctx.targets.content_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: LoadOp::Clear(Color::TRANSPARENT),
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rpass.set_pipeline(&self.acrylic_prepare_pipeline);
+                        rpass.set_bind_group(0, &self.acrylic_prepare_bg, &[]);
+                        rpass.draw(0..3, 0..1);
+                    }
+                    self.liquid_engine.render(
+                        &ctx.device,
+                        &ctx.queue,
+                        &mut encoder,
+                        &liquid_rust::Frame {
+                            content: &ctx.targets.content_srgb_view,
+                            target: &ctx.targets.glass_out_srgb_view,
+                            size: (sw_w, sw_h),
+                            scale: scene.dpi_scale.max(1.0),
+                            content_changed: true,
+                        },
+                        &lr_scene,
+                    );
+                    {
+                        let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                            label: Some("pass2b_acrylic_merge"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view: target_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: LoadOp::Clear(Color::TRANSPARENT),
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rpass.set_pipeline(&self.acrylic_merge_pipeline);
+                        rpass.set_bind_group(0, &self.acrylic_merge_bg, &[]);
+                        rpass.draw(0..3, 0..1);
+                    }
+                } else {
+                    self.liquid_engine.render(
+                        &ctx.device,
+                        &ctx.queue,
+                        &mut encoder,
+                        &liquid_rust::Frame {
+                            content: &ctx.targets.scene_srgb_view,
+                            target: target_srgb_view,
+                            size: (sw_w, sw_h),
+                            scale: scene.dpi_scale.max(1.0),
+                            content_changed: true,
+                        },
+                        &lr_scene,
+                    );
+                }
 
                 if total_panel_count > 0 || !overlay_labels.is_empty() {
                     let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {

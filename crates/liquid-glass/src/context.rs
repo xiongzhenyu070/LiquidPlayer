@@ -28,6 +28,10 @@ pub struct OffscreenTargets {
     /// Single-mip offscreen target for Content layer compositing before copying into `scene_tex` mip0
     pub content_tex: Texture,
     pub content_view: TextureView,
+    pub content_srgb_view: TextureView,
+    pub glass_out_tex: Texture,
+    pub glass_out_view: TextureView,
+    pub glass_out_srgb_view: TextureView,
 }
 
 pub fn srgb_view_format(format: TextureFormat) -> TextureFormat {
@@ -140,10 +144,21 @@ impl OffscreenTargets {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC,
             view_formats: &extra_views,
         });
         let content_view = content_tex.create_view(&TextureViewDescriptor::default());
+        let content_srgb_view = content_tex.create_view(&TextureViewDescriptor {
+            label: Some("liquid_content_srgb_view"),
+            format: Some(srgb_fmt),
+            ..Default::default()
+        });
+        let (glass_out_tex, glass_out_view) = mk_full("liquid_glass_out_tex");
+        let glass_out_srgb_view = glass_out_tex.create_view(&TextureViewDescriptor {
+            label: Some("liquid_glass_out_srgb_view"),
+            format: Some(srgb_fmt),
+            ..Default::default()
+        });
 
         Self {
             scene_tex,
@@ -158,6 +173,10 @@ impl OffscreenTargets {
             scene_srgb_view,
             content_tex,
             content_view,
+            content_srgb_view,
+            glass_out_tex,
+            glass_out_view,
+            glass_out_srgb_view,
         }
     }
 
