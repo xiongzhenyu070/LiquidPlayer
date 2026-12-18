@@ -31,13 +31,15 @@ pub fn apply_window_theme(_window: &Window, _is_dark: bool) {}
 pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-        DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
+        DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, GWL_STYLE, WS_CAPTION,
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_SYSMENU,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -51,6 +53,24 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     let rounded = !window.is_maximized() && window.fullscreen().is_none();
 
     unsafe {
+        // Strip WS_CAPTION | WS_SYSMENU BEFORE extending DWM frame so Win11 DWM never paints
+        // ghost Win7-style non-client titlebar / minimize / maximize / close buttons behind our
+        // transparent DirectComposition swapchain. Keep WS_THICKFRAME for edge resizing & snap.
+        let style = GetWindowLongW(hwnd, GWL_STYLE);
+        let strip_bits = (WS_CAPTION.0 | WS_SYSMENU.0) as i32;
+        if (style & strip_bits) != 0 {
+            let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip_bits);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -82,13 +102,6 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         .is_ok()
         {
             return;
-        }
-
-        // Windows 10 fallback: strip WS_CAPTION so classic non-client buttons cannot paint, then clip rounded corners.
-        let style = GetWindowLongW(hwnd, GWL_STYLE);
-        let caption_bits = WS_CAPTION.0 as i32;
-        if (style & caption_bits) != 0 {
-            let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !caption_bits);
         }
 
         if rounded {
