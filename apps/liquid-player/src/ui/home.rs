@@ -163,7 +163,7 @@ pub(super) fn build_efficiency_home(
         let rect = Rect::new(cx, cy + lift_y, card_w, card_h);
 
         let mut base = GlassPanel::capsule(rect, 24.0 * s);
-        base.opacity = alpha * (0.48 + hv * 0.24);
+        base.opacity = alpha;
         base.hover = hv;
         base.press = pv;
         base.shadow = 0.08 + hv * 0.12;
@@ -193,7 +193,7 @@ pub(super) fn build_efficiency_home(
             ]
         };
         // Apple HIG: content cards never wear Liquid Glass; thumbnails render with clean shadow & hover lift.
-        let _ = base;
+        panels.push(base);
 
         // Rounded cover art thumbnail rendered in scene pass
         let thumb_pad = 8.0 * s;

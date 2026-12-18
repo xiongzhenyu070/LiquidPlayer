@@ -455,7 +455,15 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 position: PhysicalPosition { x, y },
                 ..
             } => {
+                let prev_mouse = self.mouse_pos;
                 self.mouse_pos = [x as f32, y as f32];
+                let moved_dist = ((self.mouse_pos[0] - prev_mouse[0]).powi(2)
+                    + (self.mouse_pos[1] - prev_mouse[1]).powi(2))
+                .sqrt();
+                if moved_dist < 2.0 {
+                    // Ignore spurious Windows WM_MOUSEMOVE jitter (e.g. when hiding cursor)
+                    return;
+                }
                 self.wake_chrome_on_activity();
 
                 if self.anim.dragging_seek {

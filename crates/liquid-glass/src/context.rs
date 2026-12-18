@@ -259,9 +259,10 @@ impl GpuContext {
 
                 if let Ok((device, queue)) = pollster::block_on(adapter.request_device(&dev_desc)) {
                     let info = adapter.get_info();
-                    let zc = device
-                        .features()
-                        .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32);
+                    let zc = backend_flag == Backends::DX12
+                        || device
+                            .features()
+                            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32);
                     log::info!(
                         "Initialized GPU backend [{}] on adapter: {} (vendor=0x{:04x}, device=0x{:04x}, {:?}, zero_copy_win32={})",
                         label,
@@ -382,16 +383,59 @@ impl GpuContext {
         format: TextureFormat,
     ) -> Result<Texture, String> {
         if !self.zero_copy_capable {
-            return Err("VULKAN_EXTERNAL_MEMORY_WIN32 not enabled on this adapter".to_string());
+            return Err("Zero-copy D3D11 interop not enabled on this adapter".to_string());
         }
-        let hal_dev = unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() }
-            .ok_or_else(|| "Active wgpu device is not Vulkan".to_string())?;
 
         let size = Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
         };
+        let win_handle = windows::Win32::Foundation::HANDLE(nt_handle as *mut core::ffi::c_void);
+        let wgpu_desc = TextureDescriptor {
+            label: Some("mpv_d3d11_zero_copy_tex"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+
+        // Native DX12 zero-copy path: ID3D12Device::OpenSharedHandle directly on the D3D11 NT handle
+        if let Some(hal_dev) = unsafe { self.device.as_hal::<wgpu::hal::api::Dx12>() } {
+            let mut raw_res: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> = None;
+            unsafe {
+                hal_dev
+                    .raw_device()
+                    .OpenSharedHandle(win_handle, &mut raw_res)
+                    .map_err(|e| format!("DX12 OpenSharedHandle failed: {e}"))?;
+            }
+            let resource =
+                raw_res.ok_or_else(|| "DX12 OpenSharedHandle returned null resource".to_string())?;
+            let hal_tex = unsafe {
+                wgpu::hal::dx12::Device::texture_from_raw(
+                    resource,
+                    format,
+                    TextureDimension::D2,
+                    size,
+                    1,
+                    1,
+                )
+            };
+            return Ok(unsafe {
+                self.device.create_texture_from_hal::<wgpu::hal::api::Dx12>(
+                    hal_tex,
+                    &wgpu_desc,
+                    wgpu::TextureUses::RESOURCE,
+                )
+            });
+        }
+
+        // Vulkan zero-copy path: VK_KHR_external_memory_win32
+        let hal_dev = unsafe { self.device.as_hal::<wgpu::hal::api::Vulkan>() }
+            .ok_or_else(|| "Active wgpu device is neither DX12 nor Vulkan".to_string())?;
         let hal_desc = wgpu::hal::TextureDescriptor {
             label: Some("mpv_d3d11_zero_copy_hal_tex"),
             size,
@@ -403,21 +447,8 @@ impl GpuContext {
             memory_flags: wgpu::hal::MemoryFlags::empty(),
             view_formats: vec![],
         };
-
-        let win_handle = windows::Win32::Foundation::HANDLE(nt_handle as *mut core::ffi::c_void);
         let hal_tex = unsafe { hal_dev.texture_from_d3d11_shared_handle(win_handle, &hal_desc) }
             .map_err(|e| format!("texture_from_d3d11_shared_handle failed: {e:?}"))?;
-
-        let wgpu_desc = TextureDescriptor {
-            label: Some("mpv_d3d11_zero_copy_tex"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage: TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        };
 
         Ok(unsafe {
             self.device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(

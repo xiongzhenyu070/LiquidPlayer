@@ -33,6 +33,9 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel]) 
     let overlay_container = lr.add_container(10.0, 2);
 
     for p in panels {
+        if p.layer != UiLayer::Overlay {
+            continue;
+        }
         let opacity = p.opacity.clamp(0.0, 1.0);
         if opacity <= 0.015 || p.rect.w < 2.0 || p.rect.h < 2.0 {
             continue;

@@ -60,6 +60,8 @@ pub struct LiquidRenderer {
     glass_bgl: BindGroupLayout,
     glass_pipeline: RenderPipeline,
     ui_overlay_pipeline: RenderPipeline,
+    card_glass_pipeline: RenderPipeline,
+    card_glass_bg: BindGroup,
     liquid_engine: liquid_rust::Renderer,
     glass_globals_buf: Buffer,
     glass_instance_buf: Buffer,
@@ -381,6 +383,59 @@ impl LiquidRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let card_glass_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("card_glass_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/card_glass.wgsl").into()),
+        });
+        let card_glass_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("card_glass_bgl"),
+            entries: &[Self::uniform_bgl_entry(
+                0,
+                false,
+                size_of::<GlassGlobals>() as u64,
+            )],
+        });
+        let card_glass_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("card_glass_pl"),
+            bind_group_layouts: &[Some(&card_glass_bgl)],
+            immediate_size: 0,
+        });
+        let card_glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("card_glass_pipeline"),
+            layout: Some(&card_glass_pl),
+            vertex: VertexState {
+                module: &card_glass_shader,
+                entry_point: Some("vs_card_glass"),
+                compilation_options: Default::default(),
+                buffers: &[Some(instance_layout.clone())],
+            },
+            fragment: Some(FragmentState {
+                module: &card_glass_shader,
+                entry_point: Some("fs_card_glass"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: target_format,
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let card_glass_bg = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("card_glass_bg"),
+            layout: &card_glass_bgl,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: glass_globals_buf.as_entire_binding(),
+            }],
+        });
         let liquid_engine = liquid_rust::Renderer::new(device, srgb_view_format(target_format));
 
         let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -615,6 +670,8 @@ impl LiquidRenderer {
             glass_bgl,
             glass_pipeline,
             ui_overlay_pipeline,
+            card_glass_pipeline,
+            card_glass_bg,
             liquid_engine,
             glass_globals_buf,
             glass_instance_buf,
@@ -1130,6 +1187,12 @@ impl LiquidRenderer {
                 rpass.set_bind_group(0, active_amb_bg, &[]);
                 rpass.draw(0..3, 0..1);
 
+                if use_liquid_rust && content_panel_count > 0 {
+                    rpass.set_pipeline(&self.card_glass_pipeline);
+                    rpass.set_bind_group(0, &self.card_glass_bg, &[]);
+                    rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
+                    rpass.draw(0..6, 0..(content_panel_count as u32));
+                }
                 if card_count > 0 {
                     rpass.set_pipeline(&self.card_pipeline);
                     for (i, card) in scene.cards[..card_count].iter().enumerate() {

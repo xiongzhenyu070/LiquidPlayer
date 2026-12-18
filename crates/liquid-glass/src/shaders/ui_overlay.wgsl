@@ -211,58 +211,126 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let icon_id = i32(round(in.icon_info.x));
-    let has_prog = in.icon_info.w > 0.5 && in.icon_info.z >= 0.0;
-    if (icon_id <= 0 && !has_prog) {
-        discard;
-    }
-
+    let dpi = max(u_glob.dpi_scale, 1.0);
     let center = in.rect.xy + in.rect.zw * 0.5;
     let half_sz = max(in.rect.zw * 0.5, vec2<f32>(1.0));
     let local_p = in.frag_px - center;
     let radius = in.style.x;
     let d_box = sd_round_box(local_p, half_sz, radius);
     let box_mask = 1.0 - smoothstep(-0.75, 0.75, d_box);
+    if (box_mask <= 0.001) {
+        discard;
+    }
 
-    var out_rgb = vec3<f32>(0.0);
-    var out_a = 0.0;
+    let hover = in.interaction.x;
+    let press = in.interaction.y;
+    let is_light = u_glob.light_mode > 0.5;
+    let icon_id = i32(round(in.icon_info.x));
+    let has_prog = in.icon_info.w > 0.5 && in.icon_info.z >= 0.0;
+    let inv_scr = 1.0 / max(u_glob.screen_size, vec2<f32>(1.0));
 
-    // 1. Sleek progress / volume slider fill
-    if (has_prog && box_mask > 0.001) {
+    // Analytical outward normal via central differences on the rounded-box SDF
+    let eps = 0.75;
+    let gx = sd_round_box(local_p + vec2<f32>(eps, 0.0), half_sz, radius)
+           - sd_round_box(local_p - vec2<f32>(eps, 0.0), half_sz, radius);
+    let gy = sd_round_box(local_p + vec2<f32>(0.0, eps), half_sz, radius)
+           - sd_round_box(local_p - vec2<f32>(0.0, eps), half_sz, radius);
+    let grad2 = normalize(vec2<f32>(gx, gy) + vec2<f32>(1e-5, 0.0));
+
+    // 1. Sculpted Apple Liquid Glass Fresnel bevel, hairline outline & pointer sheen
+    let dist_in = max(-d_box, 0.0);
+    let fresnel_rim = exp(-dist_in / (1.55 * dpi));
+    let outer_hairline = exp(-dist_in / (0.85 * dpi));
+    let light_dir = normalize(vec2<f32>(-0.52, -0.85));
+    let dir_spec = pow(max(dot(grad2, light_dir), 0.0), 2.1);
+    let back_spec = pow(max(dot(grad2, -light_dir), 0.0), 2.6) * 0.48;
+    let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
+    let mouse_sheen = exp(-mouse_dist / (135.0 * dpi)) * (0.16 + hover * 0.24);
+    let panel_v = clamp((local_p.y + half_sz.y) / max(in.rect.w, 1.0), 0.0, 1.0);
+    let top_gloss = pow(clamp(1.0 - panel_v * 1.85, 0.0, 1.0), 2.4) * (0.08 + hover * 0.05);
+
+    // Give small buttons, pills & large modals (e.g. Settings) a subtle luminous crystal body + unmistakable rim
+    let is_small_btn = min(in.rect.z, in.rect.w) < 46.0 * dpi;
+    let is_modal = min(in.rect.z, in.rect.w) > 220.0 * dpi;
+    let body_tint_a = select(
+        select(0.06, 0.14, is_modal) + select(0.0, 0.06, is_small_btn) + hover * 0.08 + press * 0.06,
+        select(0.16, 0.34, is_modal) + select(0.0, 0.12, is_small_btn) + hover * 0.10 + press * 0.06,
+        is_light
+    );
+    let body_col = select(vec3<f32>(0.90, 0.94, 1.0), vec3<f32>(1.0, 1.0, 1.0), is_light);
+
+    let spec_a = clamp(
+        fresnel_rim * (select(0.24, 0.36, is_light) + dir_spec * 0.52 + back_spec * 0.24 + mouse_sheen + hover * 0.20)
+        + top_gloss,
+        0.0,
+        0.92
+    );
+    let spec_col = vec3<f32>(1.0, 1.0, 1.0);
+
+    // Subtle dark-slate outer hairline in Light mode so circular buttons & modals have crisp definition
+    let line_a = outer_hairline * select(
+        0.16 + hover * 0.14,
+        select(0.16, 0.24, is_small_btn) + hover * 0.12,
+        is_light
+    );
+    let line_col = select(vec3<f32>(0.88, 0.93, 1.0), vec3<f32>(0.10, 0.16, 0.28), is_light);
+
+    var out_rgb = body_col * body_tint_a;
+    var out_a = body_tint_a;
+    // Composite specular bevel over body (premultiplied)
+    out_rgb = spec_col * spec_a + out_rgb * (1.0 - spec_a);
+    out_a = spec_a + out_a * (1.0 - spec_a);
+    // Composite crisp hairline edge
+    out_rgb = line_col * line_a + out_rgb * (1.0 - line_a);
+    out_a = line_a + out_a * (1.0 - line_a);
+
+    // 2. Sleek progress / volume slider fill
+    if (has_prog) {
         let prog = clamp(in.icon_info.z, 0.0, 1.0);
         let fill_x = -half_sz.x + in.rect.z * prog;
-        let fill_mask = (1.0 - smoothstep(fill_x - 1.0, fill_x + 1.0, local_p.x)) * box_mask;
+        let fill_mask = (1.0 - smoothstep(fill_x - 1.0, fill_x + 1.0, local_p.x));
         let fill_col = select(
             vec3<f32>(0.96, 0.98, 1.0),
             vec3<f32>(0.10, 0.48, 0.98),
-            u_glob.light_mode > 0.5
+            is_light
         );
-        let fill_a = fill_mask * select(0.86, 0.82, u_glob.light_mode > 0.5);
-        out_rgb = fill_col;
-        out_a = fill_a;
+        let fa = fill_mask * select(0.86, 0.84, is_light);
+        out_rgb = fill_col * fa + out_rgb * (1.0 - fa);
+        out_a = fa + out_a * (1.0 - fa);
     }
 
-    // 2. Crisp vector SDF icon with clean Dark/Light ink
+    // 3. Crisp vector SDF icon with GPU real-time adaptive black/white luminance contrast (v0.1.9)
     if (icon_id > 0) {
         let icon_radius = min(half_sz.x, half_sz.y) * clamp(in.icon_info.y, 0.25, 0.75);
         let ip = local_p / max(icon_radius, 1.0);
         let idist = eval_vector_icon(ip, icon_id) * icon_radius;
         let icon_alpha = 1.0 - smoothstep(-0.75, 0.75, idist);
         if (icon_alpha > 0.002) {
-            let ink_rgb = select(
-                vec3<f32>(0.97, 0.985, 1.0),
-                vec3<f32>(0.10, 0.12, 0.16),
-                u_glob.light_mode > 0.5
+            let under_sample = textureSampleLevel(
+                scene_tex,
+                linear_sampler,
+                clamp(center * inv_scr, vec2<f32>(0.01), vec2<f32>(0.99)),
+                0.0
             );
-            let ia = icon_alpha * 0.94;
-            out_rgb = mix(out_rgb, ink_rgb, ia);
-            out_a = max(out_a, ia);
+            let under_a = clamp(under_sample.a, 0.0, 1.0);
+            let under_luma = select(
+                select(0.15, 0.85, is_light),
+                dot(under_sample.rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722)),
+                under_a > 0.45
+            );
+            let dark_ink = smoothstep(0.45, 0.62, under_luma);
+            let ink_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.11), dark_ink);
+            let ia = icon_alpha * 0.96;
+            out_rgb = ink_rgb * ia + out_rgb * (1.0 - ia);
+            out_a = ia + out_a * (1.0 - ia);
         }
     }
 
-    let final_a = out_a * opacity;
-    if (final_a <= 0.002) {
+    let final_mask = box_mask * opacity;
+    out_rgb *= final_mask;
+    out_a *= final_mask;
+    if (out_a <= 0.002) {
         discard;
     }
-    return vec4<f32>(out_rgb * final_a, final_a);
+    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(out_a, 0.0, 1.0));
 }

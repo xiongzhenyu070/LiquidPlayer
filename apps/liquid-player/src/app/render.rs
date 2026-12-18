@@ -399,7 +399,7 @@ impl LiquidPlayerApp {
                     && !self.anim.settings_open
                     && !self.anim.dragging_seek
                     && !self.anim.dragging_volume
-                    && now.duration_since(self.last_input_instant).as_secs_f32() > 2.8
+                    && now.duration_since(self.last_input_instant).as_secs_f32() > 4.5
                 {
                     if self.anim.chrome_reveal.target > 0.01 {
                         self.anim.chrome_reveal.set_target(0.0);
