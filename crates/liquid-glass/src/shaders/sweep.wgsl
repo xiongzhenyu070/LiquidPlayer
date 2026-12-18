@@ -53,7 +53,6 @@ fn eval_palette(t: f32) -> vec3<f32> {
             vec3<f32>(1.0)
         );
     }
-    // Candy 4-color gradient from wake tail (c0) to wave front (c3)
     let f = clamp(t, 0.0, 1.0) * 3.0;
     let k = smoothstep(0.0, 1.0, fract(f));
     if (f < 1.0) {
@@ -64,13 +63,13 @@ fn eval_palette(t: f32) -> vec3<f32> {
     return mix(u_sw.pal_c.rgb, u_sw.pal_d.rgb, k);
 }
 
-fn sample_soft_old(uv: vec2<f32>, radius_px: f32) -> vec3<f32> {
+fn sample_soft_old(uv: vec2<f32>, radius_px: f32) -> vec4<f32> {
     let step_uv = vec2<f32>(radius_px) / max(u_sw.screen_size, vec2<f32>(1.0));
-    var c = textureSampleLevel(old_tex, linear_sampler, clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.36;
-    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv + vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
-    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv - vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
-    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv + vec2<f32>(0.0, step_uv.y), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
-    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv - vec2<f32>(0.0, step_uv.y), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
+    var c = textureSampleLevel(old_tex, linear_sampler, clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * 0.36;
+    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv + vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * 0.16;
+    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv - vec2<f32>(step_uv.x, 0.0), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * 0.16;
+    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv + vec2<f32>(0.0, step_uv.y), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * 0.16;
+    c += textureSampleLevel(old_tex, linear_sampler, clamp(uv - vec2<f32>(0.0, step_uv.y), vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * 0.16;
     return c;
 }
 
@@ -79,7 +78,6 @@ fn fs_sweep(in: VsOut) -> @location(0) vec4<f32> {
     let res = max(u_sw.screen_size, vec2<f32>(1.0));
     let px = in.uv * res;
 
-    // Anticipation lean towards origin button during gather (620ms) & snap release (440ms)
     let to_orig = u_sw.origin - px;
     let dist_px = length(to_orig);
     let min_dim = min(res.x, res.y);
@@ -91,49 +89,43 @@ fn fs_sweep(in: VsOut) -> @location(0) vec4<f32> {
     let lean_pull = u_sw.lean * 0.024 * smoothstep(0.0, max_reach, dist_px);
     let leaned_uv = clamp((px + to_orig * lean_pull) / res, vec2<f32>(0.001), vec2<f32>(0.999));
 
-    // During gather (progress <= 0), only show leaning old frame with subtle dusk darkening
+    // Preserve premultiplied alpha so transparent DWM backdrop never flashes solid black during sweep.
     if (u_sw.progress <= 0.0001) {
-        let base_old = textureSampleLevel(old_tex, linear_sampler, leaned_uv, 0.0).rgb;
+        let base_old = textureSampleLevel(old_tex, linear_sampler, leaned_uv, 0.0);
         let near = exp(-dist_px / (0.45 * min_dim));
         let dusk_mul = 1.0 - u_sw.dusk * (1.0 - near);
-        return vec4<f32>(base_old * dusk_mul, 1.0);
+        return vec4<f32>(base_old.rgb * dusk_mul, base_old.a);
     }
 
-    // Radial ring distance from trigger button (normalized by screen reach so wave exits cleanly)
     let norm_r = dist_px / max(max_reach, 1.0);
     let pos = -0.06 + u_sw.progress * 1.24;
-    let d = norm_r - pos; // < 0 behind wave (new theme), > 0 ahead of wave (old theme)
+    let d = norm_r - pos;
 
-    // Wave crest band & glass refraction distortion ahead of front
     let band = exp(-d * d * u_sw.tight);
     let slope = -2.0 * d * u_sw.tight * band;
     let rad_dir = select(vec2<f32>(0.0, 1.0), -to_orig / max(dist_px, 1e-4), dist_px > 1.0);
 
-    // Refract and soften old frame right at the wave front
     let refr_px = rad_dir * (band * 24.0 * u_sw.fade);
     let old_uv = clamp(leaned_uv + refr_px / res, vec2<f32>(0.001), vec2<f32>(0.999));
     let blur_r = band * 8.5 * u_sw.fade;
-    let old_col = select(
-        textureSampleLevel(old_tex, linear_sampler, old_uv, 0.0).rgb,
+    let old_s = select(
+        textureSampleLevel(old_tex, linear_sampler, old_uv, 0.0),
         sample_soft_old(old_uv, blur_r),
         blur_r > 0.35
     );
 
-    // Subtle settle refraction on new theme right behind crest
     let new_uv = clamp(leaned_uv - rad_dir * (band * 8.0 * u_sw.fade) / res, vec2<f32>(0.001), vec2<f32>(0.999));
-    let new_col = textureSampleLevel(new_tex, linear_sampler, new_uv, 0.0).rgb;
+    let new_s = textureSampleLevel(new_tex, linear_sampler, new_uv, 0.0);
 
-    // Soft dissolve across crest (glimm soft = 1.2 -> smooth transition width ~0.075)
     let half_soft = 0.062 * max(u_sw.soft, 0.15);
     let reveal_new = 1.0 - smoothstep(-half_soft, half_soft, d);
-    var rgb = mix(old_col, new_col, reveal_new);
+    var rgb = mix(old_s.rgb, new_s.rgb, reveal_new);
+    let base_a = mix(old_s.a, new_s.a, reveal_new);
 
-    // Subtle dusk fading out as snap releases
     let near = exp(-dist_px / (0.45 * min_dim));
     let dusk_mul = 1.0 - u_sw.dusk * (1.0 - near);
     rgb *= dusk_mul;
 
-    // glimm band crest colour + wake + halo + fresnel/spec highlight
     let behind = max(-d, 0.0);
     let trail = smoothstep(0.0, 0.06, behind) * (1.0 - smoothstep(0.10, 0.55, behind)) * 0.14;
     let halo = exp(-d * d * 2.5) * 0.06 * 4.0 * u_sw.progress * (1.0 - u_sw.progress);
@@ -160,6 +152,8 @@ fn fs_sweep(in: VsOut) -> @location(0) vec4<f32> {
     let high = band * 1.1 * entry * 0.15 * u_sw.fade;
     let emit = (band_col * fresnel * 0.55 + vec3<f32>(spec) * 1.1) * high;
 
-    rgb = rgb * (1.0 - body_a) + band_col * body_a + emit;
-    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    // Premultiplied compositing of the luminous sweep band over `base_a`
+    let out_rgb = rgb * (1.0 - body_a) + band_col * body_a + emit;
+    let out_a = clamp(base_a * (1.0 - body_a) + body_a + max(emit.r, max(emit.g, emit.b)), 0.0, 1.0);
+    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), out_a);
 }
