@@ -99,6 +99,8 @@ impl MpvEngine {
 
         // Configure high-end playback, HDR10+ / Dolby Vision tone-mapping & hardware decoding
         Self::set_opt_str(&api, handle, "vo", "libmpv")?;
+        let _ = Self::set_opt_str(&api, handle, "force-window", "no");
+        let _ = Self::set_opt_str(&api, handle, "audio-display", "no");
         let hwdec_list = if d3d11_interop.is_some() {
             "d3d11va,d3d11va-copy"
         } else {

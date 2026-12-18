@@ -571,6 +571,7 @@ impl LiquidRenderer {
                 Self::tex_bgl_entry(0),
                 Self::tex_bgl_entry(1),
                 Self::tex_bgl_entry(2),
+                Self::uniform_bgl_entry(3, false, 16),
             ],
         });
         let acrylic_merge_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -591,6 +592,10 @@ impl LiquidRenderer {
             label: Some("acrylic_merge_bg"),
             layout: &acrylic_merge_bgl,
             entries: &[
+                BindGroupEntry {
+                    binding: 3,
+                    resource: acrylic_bridge_buf.as_entire_binding(),
+                },
                 BindGroupEntry {
                     binding: 0,
                     resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
@@ -722,6 +727,10 @@ impl LiquidRenderer {
             label: Some("acrylic_merge_bg"),
             layout: &self.acrylic_merge_bgl,
             entries: &[
+                BindGroupEntry {
+                    binding: 3,
+                    resource: self.acrylic_bridge_buf.as_entire_binding(),
+                },
                 BindGroupEntry {
                     binding: 0,
                     resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
@@ -1140,7 +1149,7 @@ impl LiquidRenderer {
         let need_blur = total_panel_count > 0;
         let pure_video_fast_path =
             !need_blur && card_count == 0 && scene.labels.is_empty() && !use_sweep_target;
-        let use_liquid_rust = scene.theme == GlassTheme::LiquidNative && !ctx.hdr_active;
+        let use_liquid_rust = !ctx.hdr_active;
         let clip_y = scene.content_clip_y.min(sw_h.saturating_sub(1));
 
         if pure_video_fast_path {
@@ -1269,7 +1278,7 @@ impl LiquidRenderer {
                 let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels);
                 if !scene.is_video_mode && ctx.transparent_active {
                     let is_light = if scene.color_scheme == ColorScheme::Light { 1.0_f32 } else { 0.0_f32 };
-                    let bridge_u: [f32; 4] = [is_light, 0.0, 0.0, 0.0];
+                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), 0.0, 0.0];
                     ctx.queue.write_buffer(&self.acrylic_bridge_buf, 0, bytemuck::bytes_of(&bridge_u));
                     {
                         let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {

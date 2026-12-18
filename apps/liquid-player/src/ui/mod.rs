@@ -73,6 +73,7 @@ pub struct UiAnimator {
     magnet_springs: HashMap<WidgetId, Spring2D>,
     jelly_springs: HashMap<WidgetId, Spring2D>,
     flash_springs: HashMap<WidgetId, Spring>,
+    switch_springs: HashMap<WidgetId, Spring>,
     widget_centers: HashMap<WidgetId, [f32; 2]>,
     pub mouse_pos: [f32; 2],
     pub dpi_scale: f32,
@@ -98,7 +99,7 @@ impl UiAnimator {
             theme_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             color_scheme: ColorScheme::Dark,
             scheme_morph: Spring::new(0.0, SpringConfig::BOUNCY),
-            mode_switch: Spring::new(0.0, SpringConfig::SNAPPY),
+            mode_switch: Spring::new(0.0, SpringConfig::BOUNCY),
             chrome_reveal: Spring::new(1.0, SpringConfig::BOUNCY),
             drawer_open: false,
             drawer_reveal: Spring::new(0.0, SpringConfig::EMERGE),
@@ -125,6 +126,7 @@ impl UiAnimator {
             magnet_springs: HashMap::new(),
             jelly_springs: HashMap::new(),
             flash_springs: HashMap::new(),
+            switch_springs: HashMap::new(),
             widget_centers: HashMap::new(),
             mouse_pos: [0.0, 0.0],
             dpi_scale: 1.0,
@@ -143,6 +145,12 @@ impl UiAnimator {
     }
 
     pub fn set_home_style(&mut self, style: HomeStyle) {
+        if self.home_style != style {
+            self.mode_switch.impulse(match style {
+                HomeStyle::VinylFlow => 1.35,
+                HomeStyle::Efficiency => -1.35,
+            });
+        }
         self.home_style = style;
         match style {
             HomeStyle::Efficiency => self.mode_switch.set_target(0.0),
@@ -421,6 +429,12 @@ impl UiAnimator {
                 animating = true;
             }
         }
+        for sp in self.switch_springs.values_mut() {
+            if !sp.is_settled(1e-3) {
+                sp.step(dt);
+                animating = true;
+            }
+        }
         for sp in self.flash_springs.values_mut() {
             sp.set_target(0.0);
             if !sp.is_settled(1e-3) {
@@ -455,6 +469,26 @@ impl UiAnimator {
             .get(&id)
             .map(|j| [j.x.value.clamp(-1.0, 1.0), j.y.value.clamp(-1.0, 1.0)])
             .unwrap_or([0.0, 0.0])
+    }
+
+    pub(super) fn switch_val(&mut self, id: WidgetId, target: f32) -> f32 {
+        let sp = self
+            .switch_springs
+            .entry(id)
+            .or_insert_with(|| Spring::new(target, SpringConfig::BOUNCY));
+        if (sp.target - target).abs() > 1e-4 {
+            let dir = (target - sp.value).signum();
+            sp.set_target(target);
+            sp.impulse(dir * 2.1);
+        }
+        sp.value
+    }
+
+    pub(super) fn switch_vel(&self, id: WidgetId) -> f32 {
+        self.switch_springs
+            .get(&id)
+            .map(|s| (s.velocity * 0.14).clamp(-1.0, 1.0))
+            .unwrap_or(0.0)
     }
 
     pub(super) fn flash_val(&self, id: WidgetId) -> f32 {
@@ -563,11 +597,11 @@ pub fn build_ui_frame(
     // 1. HOME VIEWS OR AUDIO VINYL STAGE
     // =========================================================================
     if anim.page == AppPage::Home {
-        let vinyl_mix = anim.mode_switch.value.clamp(0.0, 1.0);
-        let eff_alpha = (1.0 - vinyl_mix * 1.25).clamp(0.0, 1.0);
-        let vinyl_alpha = ((vinyl_mix - 0.15) * 1.18).clamp(0.0, 1.0);
+        let mode_t = anim.mode_switch.value;
+        let eff_alpha = mode_t;
+        let vinyl_alpha = mode_t;
 
-        if eff_alpha > 0.01 {
+        if mode_t < 0.995 {
             build_efficiency_home(
                 win_w,
                 win_h,
@@ -583,7 +617,7 @@ pub fn build_ui_frame(
             );
         }
 
-        if vinyl_alpha > 0.01 {
+        if mode_t > 0.005 {
             build_vinyl_coverflow(
                 win_w,
                 win_h,

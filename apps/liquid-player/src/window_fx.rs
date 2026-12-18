@@ -38,8 +38,9 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
     use windows::Win32::UI::Controls::MARGINS;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_SYSMENU,
+        GetWindowLongW, SetClassLongPtrW, SetWindowLongW, SetWindowPos, GCLP_HBRBACKGROUND,
+        GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WS_CAPTION, WS_SYSMENU,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -53,6 +54,10 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     let rounded = !window.is_maximized() && window.fullscreen().is_none();
 
     unsafe {
+        // Clear any default GDI class background brush so Win32 never paints an opaque white
+        // rectangle behind our translucent DirectComposition swapchain (e.g. during MP3 playback).
+        let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, 0);
+
         // Strip WS_CAPTION | WS_SYSMENU BEFORE extending DWM frame so Win11 DWM never paints
         // ghost Win7-style non-client titlebar / minimize / maximize / close buttons behind our
         // transparent DirectComposition swapchain. Keep WS_THICKFRAME for edge resizing & snap.

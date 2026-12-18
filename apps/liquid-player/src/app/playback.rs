@@ -83,6 +83,10 @@ impl LiquidPlayerApp {
         self.anim.audio_cover_morph.value = 0.0;
         self.anim.audio_cover_morph.set_target(1.0);
         if item.kind == MediaKind::Audio {
+            if let Some(ref mut renderer) = self.renderer {
+                renderer.clear_zero_copy_ring();
+            }
+            self.zero_copy_dims = (0, 0);
             self.anim.vinyl_spin_vel.set_target(0.85);
         } else {
             self.anim.vinyl_spin_vel.set_target(0.0);
@@ -104,6 +108,7 @@ impl LiquidPlayerApp {
         }
         if let Some(ref w) = self.window {
             w.set_title(&format!("{} — LiquidPlayer", item.title));
+            crate::window_fx::apply_window_rounding(w, 16.0);
             w.request_redraw();
         }
     }

@@ -119,7 +119,7 @@ pub(super) fn build_playback_controls(
     let btn_h = 36.0 * s;
 
     // Play / Pause circle button
-    let play_r = Rect::new(bar_rect.x + 20.0 * s, row2_y, 44.0 * s, btn_h);
+    let play_r = Rect::new(bar_rect.x + 20.0 * s + 44.0 * s, row2_y, 44.0 * s, btn_h);
     let play_jv = anim.jelly_vel(WidgetId::PlayToggle);
     let play_fv = anim.flash_val(WidgetId::PlayToggle);
     let mut play_p = GlassPanel::capsule(anim.magnet_rect(WidgetId::PlayToggle, play_r), btn_h * 0.5);
@@ -145,8 +145,8 @@ pub(super) fn build_playback_controls(
     });
 
     // Prev / Next item pure vector icon pills
-    let prev_r = Rect::new(play_r.x + play_r.w + 6.0 * s, row2_y, 38.0 * s, btn_h);
-    let next_r = Rect::new(prev_r.x + prev_r.w + 6.0 * s, row2_y, 38.0 * s, btn_h);
+    let prev_r = Rect::new(bar_rect.x + 20.0 * s, row2_y, 38.0 * s, btn_h);
+    let next_r = Rect::new(play_r.x + play_r.w + 6.0 * s, row2_y, 38.0 * s, btn_h);
     for (wid, icon, r) in [
         (WidgetId::PrevTrack, IconId::PrevTrack, prev_r),
         (WidgetId::NextTrack, IconId::NextTrack, next_r),

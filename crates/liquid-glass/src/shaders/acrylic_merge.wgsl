@@ -1,6 +1,7 @@
 @group(0) @binding(0) var m_scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var m_content_srgb: texture_2d<f32>;
 @group(0) @binding(2) var m_glass_srgb: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1)
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -16,8 +17,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 }
 
 // Extracts `liquid-rust`'s exact premultiplied glass + shadow contribution in linear space
-// and composites it over the real translucent `scene_tex`, keeping 100% pure Win11 Acrylic
-// outside glass and crisp, luminous Apple Liquid Glass inside.
+// and composites it over the real translucent `scene_tex`:
+// - Over empty Win11 Acrylic (low `s.a`): honors `glass_opacity` directly so Top Bar, buttons,
+//   and modals are genuinely crystal-clear translucent glass at low opacity and frosted at high.
+// - Over scrolling video cards or playing video (high `s.a`): smoothly ramps to 1.0 for full
+//   real-time optical refraction.
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
@@ -32,8 +36,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let glass_col_lin = clamp(glass_premul_lin / max(g_lin.a, 1e-4), vec3<f32>(0.0), vec3<f32>(1.0));
     let glass_col_srgb = pow(glass_col_lin, vec3<f32>(1.0 / 2.2));
 
-    // Keep glass pills slightly breathable over empty Win11 Acrylic while 100% opaque over cards/video
-    let glass_strength = mix(0.88, 1.0, s.a);
+    let glass_op = clamp(u_bridge.y, 0.0, 1.0);
+    let empty_strength = mix(0.18, 0.86, glass_op);
+    let content_presence = smoothstep(0.28, 0.82, s.a);
+    let glass_strength = mix(empty_strength, 1.0, content_presence);
     let eff_a = clamp(g_lin.a * glass_strength, 0.0, 1.0);
     let out_rgb = glass_col_srgb * eff_a + s.rgb * (1.0 - eff_a);
     let out_a = eff_a + s.a * (1.0 - eff_a);

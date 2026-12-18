@@ -234,6 +234,7 @@ pub(super) fn build_settings_modal(
         let push_seg_switch = |panels: &mut Vec<GlassPanel>,
                                labels: &mut Vec<TextLabel>,
                                hits: &mut Vec<HitRegion>,
+                               anim: &mut UiAnimator,
                                wid: WidgetId,
                                rect: Rect,
                                left_lbl: &str,
@@ -249,7 +250,11 @@ pub(super) fn build_settings_modal(
             panels.push(trk);
 
             let half = (rect.w - 4.0 * s) * 0.5;
-            let th_x = rect.x + 2.0 * s + if is_right { half } else { 0.0 };
+            let sw_t = anim.switch_val(wid, if is_right { 1.0 } else { 0.0 }).clamp(-0.08, 1.08);
+            let sw_v = anim.switch_vel(wid);
+            let jv = anim.jelly_vel(wid);
+            let fv = anim.flash_val(wid);
+            let th_x = rect.x + 2.0 * s + sw_t * half;
             let mut th = GlassPanel::capsule(
                 Rect::new(th_x, rect.y + 2.0 * s, half, rect.h - 4.0 * s),
                 (rect.h - 4.0 * s) * 0.5,
@@ -258,7 +263,9 @@ pub(super) fn build_settings_modal(
             th.opacity = alpha;
             th.ior_strength = 1.22;
             th.shadow = 0.30;
-            th.glow = if is_right { pal.accent_glow } else { 0.06 };
+            th.glow = (if is_right { pal.accent_glow } else { 0.06 }) + fv * 0.85;
+            th.vel_x = (jv[0] + sw_v * 0.9).clamp(-1.0, 1.0);
+            th.vel_y = (jv[1] - sw_v.abs() * 0.45).clamp(-1.0, 1.0);
             th.tint_rgba = pal.accent_pill;
             panels.push(th);
 
@@ -296,7 +303,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "外观模式", "白天与黑夜调色板即时切换", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleScheme,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "黑夜", "白天", anim.color_scheme == ColorScheme::Light,
@@ -309,7 +316,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "玻璃风格", "原生清透光学 / 糖果极光质感", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleTheme,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "原生", "糖果", anim.theme == GlassTheme::Candy,
@@ -375,7 +382,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "切换波浪动效", "切换主题/日夜时触发全屏玻璃波浪", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleWave,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.wave_transition,
@@ -419,7 +426,7 @@ pub(super) fn build_settings_modal(
                 rect: dur_r,
             });
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetTogglePreview,
                 Rect::new(dur_r.x - prev_seg_w - 8.0 * s, sw_y, prev_seg_w, seg_h),
                 "关", "开", cfg.preview_enabled,
@@ -432,7 +439,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "断点续播", "再次打开视频时自动跳到上次进度", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleResume,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.resume_playback,
@@ -445,7 +452,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "记住音量", "重启播放器后保持上次调整的音量", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleRememberVol,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.remember_volume,
@@ -458,7 +465,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "默认首页视图", "启动时打开效率网格或唱片氛围", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleDefaultHome,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "效率", "唱片", cfg.default_home_style == "vinyl",
@@ -486,10 +493,28 @@ pub(super) fn build_settings_modal(
             q_track.tint_rgba = pal.switch_track;
             panels.push(q_track);
             let seg3_w = (q_total_w - 6.0 * s) / 3.0;
+            let q_t = anim.switch_val(WidgetId::SetGlassQuality(0), q_idx as f32).clamp(-0.12, 2.12);
+            let q_v = anim.switch_vel(WidgetId::SetGlassQuality(0));
+            let q_fv = anim.flash_val(WidgetId::SetGlassQuality(q_idx));
+            let pill_r = Rect::new(
+                q_x + 3.0 * s + q_t * seg3_w,
+                q_y + 2.0 * s,
+                seg3_w,
+                seg_h - 4.0 * s,
+            );
+            let mut pill = GlassPanel::capsule(pill_r, (seg_h - 4.0 * s) * 0.5);
+            pill.layer = UiLayer::Overlay;
+            pill.opacity = alpha;
+            pill.glow = pal.accent_glow + q_fv * 0.85;
+            pill.vel_x = (q_v * 0.9).clamp(-1.0, 1.0);
+            pill.vel_y = (-q_v.abs() * 0.4).clamp(-1.0, 1.0);
+            pill.shadow = 0.25;
+            pill.tint_rgba = pal.accent_pill;
+            panels.push(pill);
             for (i, qlbl) in ["液态", "磨砂", "精简"].iter().enumerate() {
                 let sr = Rect::new(q_x + 3.0 * s + (i as f32) * seg3_w, q_y + 2.0 * s, seg3_w, seg_h - 4.0 * s);
                 let active = q_idx == i as u8;
-                if active {
+                if false {
                     let mut pill = GlassPanel::capsule(sr, (seg_h - 4.0 * s) * 0.5);
                     pill.layer = UiLayer::Overlay;
                     pill.opacity = alpha;
@@ -529,7 +554,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "音频源码直通", "杜比全景声 / TrueHD / DTS-HD 直出功放", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetTogglePassthrough,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.audio_passthrough,
@@ -542,7 +567,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "WASAPI 独占音频", "绕过系统混音器以匹配源码采样率", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleExclusive,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.audio_exclusive,
@@ -555,7 +580,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "HDR 动态峰值计算", "实时分析每帧亮度以优化色调映射", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleHdrPeak,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.hdr_compute_peak,
@@ -568,7 +593,7 @@ pub(super) fn build_settings_modal(
             push_row_bg(&mut *panels, y);
             push_row_label(&mut *labels, y, "真 HDR 显示器直出", "实验性 scRGB 16bit 直出（重启生效）", std_lbl_w);
             push_seg_switch(
-                &mut *panels, &mut *labels, &mut *hits,
+                &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleHdrOutput,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
                 "关闭", "开启", cfg.hdr_output,

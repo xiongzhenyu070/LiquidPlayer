@@ -51,9 +51,11 @@ fn vs_overlay(@builtin(vertex_index) vid: u32, inst: GlassPanel) -> VsOut {
     let q = quad[vid];
     let hover = inst.interaction.x;
     let press = inst.interaction.y;
-    let scale = 1.0 + hover * 0.018 - press * 0.024;
+    let scale = 1.0 + hover * 0.018 - press * 0.028;
+    let jelly_sx = scale + inst.motion.x * 0.048;
+    let jelly_sy = scale + inst.motion.y * 0.048;
     let center = inst.rect.xy + inst.rect.zw * 0.5;
-    let scaled_size = inst.rect.zw * scale;
+    let scaled_size = vec2<f32>(inst.rect.z * jelly_sx, inst.rect.w * jelly_sy);
     let scaled_rect = vec4<f32>(center - scaled_size * 0.5, scaled_size);
 
     let px = scaled_rect.xy + q * scaled_rect.zw;
@@ -224,6 +226,7 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
 
     let hover = in.interaction.x;
     let press = in.interaction.y;
+    let click_glow = clamp(in.interaction.z, 0.0, 1.5);
     let is_light = u_glob.light_mode > 0.5;
     let icon_id = i32(round(in.icon_info.x));
     let has_prog = in.icon_info.w > 0.5 && in.icon_info.z >= 0.0;
@@ -308,6 +311,22 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     // Composite crisp hairline edge
     out_rgb = line_col * line_a + out_rgb * (1.0 - line_a);
     out_a = line_a + out_a * (1.0 - line_a);
+
+    // Tactile liquid click ripple & optical burst when clicked/toggled
+    if (click_glow > 0.02) {
+        let norm_r = length(local_p / max(half_sz, vec2<f32>(1.0)));
+        let ring_r = mix(0.18, 1.25, clamp(1.0 - click_glow * 0.72, 0.0, 1.0));
+        let ring = exp(-pow((norm_r - ring_r) * 3.8, 2.0));
+        let core = exp(-norm_r * 1.9) * 0.45;
+        let burst_a = clamp((ring * 0.34 + core * 0.24 + fresnel_rim * 0.28) * click_glow, 0.0, 0.58);
+        let burst_col = select(
+            vec3<f32>(0.92, 0.97, 1.0),
+            mix(vec3<f32>(0.68, 0.90, 1.0), vec3<f32>(1.0, 0.80, 1.0), panel_u),
+            is_candy
+        );
+        out_rgb = burst_col * burst_a + out_rgb * (1.0 - burst_a);
+        out_a = burst_a + out_a * (1.0 - burst_a);
+    }
 
     // 2. Sleek progress / volume slider fill
     if (has_prog) {
