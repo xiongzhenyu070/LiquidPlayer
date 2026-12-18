@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 use wgpu::{
-    AdapterInfo, Backends, CompositeAlphaMode, Device, DeviceDescriptor, Extent3d, Instance,
+    AdapterInfo, Backends, CompositeAlphaMode, Device, DeviceDescriptor, Dx12SwapchainKind,
+    Extent3d, Instance,
     InstanceDescriptor, InstanceFlags, PowerPreference, PresentMode, Queue, RequestAdapterOptions,
     Surface, SurfaceColorSpace, SurfaceConfiguration, Texture, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
@@ -164,6 +165,13 @@ impl GpuContext {
             ));
             inst_desc.backends = backend_flag;
             inst_desc.flags = InstanceFlags::empty();
+            if backend_flag == Backends::DX12 {
+                // DirectComposition (`DxgiFromVisual`) is required on Windows DX12 to expose
+                // `CompositeAlphaMode::PreMultiplied` so native Win11 DWM Acrylic shows through.
+                // Respects `WGPU_DX12_PRESENTATION_SYSTEM` override (e.g. `hwnd` for RenderDoc).
+                inst_desc.backend_options.dx12.presentation_system =
+                    Dx12SwapchainKind::DxgiFromVisual.with_env();
+            }
 
             let instance = Instance::new(inst_desc);
             let Ok(surface) = instance.create_surface(Arc::clone(&window)) else {
@@ -250,7 +258,7 @@ impl GpuContext {
         };
 
         // Pick AutoVsync / Fifo so 120Hz panels run locked at smooth 120fps without tearing
-        let present_mode = if caps.present_modes.contains(&PresentMode::AutoVsync) {
+        let present_mode = if caps.present_modes.contains(&PresentMode::Mailbox) { PresentMode::Mailbox } else if caps.present_modes.contains(&PresentMode::AutoVsync) {
             PresentMode::AutoVsync
         } else {
             PresentMode::Fifo
@@ -269,9 +277,10 @@ impl GpuContext {
                 .copied()
                 .unwrap_or(CompositeAlphaMode::Opaque)
         });
+        let monitor_hz = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f32 / 1000.0);
         let transparent_active = alpha_mode != CompositeAlphaMode::Opaque;
         log::info!(
-            "GPU backend={backend_label}, format={format:?}, alpha_mode={alpha_mode:?}, transparent_active={transparent_active}, hdr_active={hdr_active}"
+            "GPU backend={backend_label}, format={format:?}, present_mode={present_mode:?}, alpha_mode={alpha_mode:?}, transparent_active={transparent_active}, hdr_active={hdr_active}, monitor_hz={monitor_hz:?}"
         );
 
         let config = SurfaceConfiguration {
@@ -282,7 +291,7 @@ impl GpuContext {
             present_mode,
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             color_space: SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
