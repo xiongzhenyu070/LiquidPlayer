@@ -258,7 +258,7 @@ impl GpuContext {
         };
 
         // Pick AutoVsync / Fifo so 120Hz panels run locked at smooth 120fps without tearing
-        let present_mode = if caps.present_modes.contains(&PresentMode::Mailbox) { PresentMode::Mailbox } else if caps.present_modes.contains(&PresentMode::AutoVsync) {
+        let present_mode = if caps.present_modes.contains(&PresentMode::AutoVsync) {
             PresentMode::AutoVsync
         } else {
             PresentMode::Fifo
@@ -291,7 +291,7 @@ impl GpuContext {
             present_mode,
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
             color_space: SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);

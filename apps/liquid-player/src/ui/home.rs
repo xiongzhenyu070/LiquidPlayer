@@ -43,7 +43,8 @@ pub(super) fn build_efficiency_home(
     if hero_y + hero_h > 0.0 {
         let mut hero = GlassPanel::capsule(hero_rect, 26.0 * s);
         hero.opacity = alpha;
-        hero.blur_mix = 0.50;
+        hero.blur_mix = 0.22;
+        hero.shadow = 0.16;
         hero.tint_rgba = pal.surface;
         panels.push(hero);
 
@@ -161,12 +162,12 @@ pub(super) fn build_efficiency_home(
         let rect = Rect::new(cx, cy + lift_y, card_w, card_h);
 
         let mut base = GlassPanel::capsule(rect, 24.0 * s);
-        base.opacity = alpha;
+        base.opacity = alpha * hv * 0.32;
         base.hover = hv;
         base.press = pv;
-        base.shadow = 0.85;
+        base.shadow = 0.0;
         base.ior_strength = if pal.is_native { 1.18 } else { 1.0 };
-        base.blur_mix = 0.50;
+        base.blur_mix = 0.12;
         base.glow = hv * if pal.is_native { 0.16 } else { 0.35 };
         base.tint_rgba = if pal.is_native {
             [
