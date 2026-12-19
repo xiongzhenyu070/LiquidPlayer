@@ -130,3 +130,7 @@ I'm a student building LiquidPlayer in my spare time, and keeping development an
 If LiquidPlayer feels great to use and you'd like to support future updates, a Star or a small coffee on Afdian means a lot!
 
 - **Afdian**: <https://afdian.com/a/aihei555>
+
+---
+
+**P.S.** Since this release turned out super solid, let's officially call it **v1.0**! Next up: cross-platform ports, considering legacy Windows 7 compatibility, a fuller media library, LAN/SMB playback for NAS users, and direct URL streaming (does anyone actually use that...?). Feel free to open an Issue if you run into anything. Orz
