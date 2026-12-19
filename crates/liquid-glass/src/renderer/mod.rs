@@ -1278,7 +1278,7 @@ impl LiquidRenderer {
                 let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels, [sw_w as f32, sw_h as f32]);
                 if !scene.is_video_mode && ctx.transparent_active {
                     let is_light = if scene.color_scheme == ColorScheme::Light { 1.0_f32 } else { 0.0_f32 };
-                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), 0.0, 0.0];
+                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), scene.time, 0.0];
                     ctx.queue.write_buffer(&self.acrylic_bridge_buf, 0, bytemuck::bytes_of(&bridge_u));
                     {
                         let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {

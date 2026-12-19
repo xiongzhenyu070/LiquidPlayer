@@ -78,6 +78,9 @@ pub struct UiAnimator {
     pub mouse_pos: [f32; 2],
     pub dpi_scale: f32,
     pub active_pressed: Option<WidgetId>,
+    pub press_drag_origin: [f32; 2],
+    pub dragging_switch: Option<WidgetId>,
+    pub switch_drag_moved: f32,
     pub dragging_seek: bool,
     pub dragging_volume: bool,
     pub dragging_glass_opacity: bool,
@@ -131,6 +134,9 @@ impl UiAnimator {
             mouse_pos: [0.0, 0.0],
             dpi_scale: 1.0,
             active_pressed: None,
+            press_drag_origin: [0.0, 0.0],
+            dragging_switch: None,
+            switch_drag_moved: 0.0,
             dragging_seek: false,
             dragging_volume: false,
             dragging_glass_opacity: false,
@@ -350,7 +356,7 @@ impl UiAnimator {
                 .or_insert_with(|| Spring::new(0.0, SpringConfig::BOUNCY));
         }
         for (&id, sp) in self.hover_springs.iter_mut() {
-            let target = if Some(id) == hovered_id { 1.0 } else { 0.0 };
+            let target = if Some(id) == hovered_id || Some(id) == self.active_pressed { 1.0 } else { 0.0 };
             sp.set_target(target);
             if !sp.is_settled(1e-3) {
                 sp.step(dt);
@@ -401,12 +407,12 @@ impl UiAnimator {
             }
         }
         for (&id, sp2) in self.magnet_springs.iter_mut() {
-            let target = if Some(id) == hovered_id {
+            let target = if Some(id) == hovered_id || Some(id) == self.active_pressed {
                 if let Some(&center) = self.widget_centers.get(&id) {
                     let dx = self.mouse_pos[0] - center[0];
                     let dy = self.mouse_pos[1] - center[1];
                     let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-                    let pull = (dist / (22.0 * s)).clamp(0.0, 1.0) * 3.2 * s;
+                    let pull = (dist / (22.0 * s)).clamp(0.0, 1.0) * if Some(id) == self.active_pressed { 6.8 * s } else { 3.2 * s };
                     [dx / dist * pull, dy / dist * pull]
                 } else {
                     [0.0, 0.0]
@@ -422,12 +428,19 @@ impl UiAnimator {
         }
 
         // Step click jelly squash-stretch & highlight flash springs
-        for sp2 in self.jelly_springs.values_mut() {
-            sp2.set_target(0.0, 0.0);
-            if !sp2.is_settled(1e-3) {
-                sp2.step(dt);
-                animating = true;
-            }
+        // Live press-drag glass deformation: holding & dragging a button stretches glass toward cursor
+        if let Some(pid) = self.active_pressed {
+            let drag_dx = (self.mouse_pos[0] - self.press_drag_origin[0]) / (30.0 * s).max(1.0);
+            let drag_dy = (self.mouse_pos[1] - self.press_drag_origin[1]) / (30.0 * s).max(1.0);
+            let jsp = self
+                .jelly_springs
+                .entry(pid)
+                .or_insert_with(|| Spring2D::new(0.0, 0.0, SpringConfig::BOUNCY));
+            jsp.set_target(drag_dx.clamp(-0.85, 0.85), drag_dy.clamp(-0.85, 0.85));
+        }
+        for (&id, sp2) in self.jelly_springs.iter_mut() {
+            if Some(id) != self.active_pressed { sp2.set_target(0.0, 0.0); }
+            if !sp2.is_settled(1e-3) { sp2.step(dt); animating = true; }
         }
         for sp in self.switch_springs.values_mut() {
             if !sp.is_settled(1e-3) {
@@ -1165,7 +1178,7 @@ pub fn build_ui_frame(
     }
 
     let content_clip_y = if anim.page == AppPage::Home && anim.home_style == HomeStyle::Efficiency {
-        (top_bar_rect.y + top_bar_rect.h + 6.0 * s).round().max(0.0) as u32
+        0 // Full-bleed under-bar scroll so Home covers bend & disperse underneath the top Liquid Glass bar
     } else {
         0
     };

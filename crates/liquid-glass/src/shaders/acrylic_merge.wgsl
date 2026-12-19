@@ -1,7 +1,7 @@
 @group(0) @binding(0) var m_scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var m_content_srgb: texture_2d<f32>;
 @group(0) @binding(2) var m_glass_srgb: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1)
+@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -18,10 +18,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 // Extracts `liquid-rust`'s exact premultiplied glass + shadow contribution in linear space
 // and composites it over the real translucent `scene_tex`:
-// - Over empty Win11 Acrylic (low `s.a`): scales all the way down to 0.0 at `glass_opacity == 0`
-//   so the real live Win11 Acrylic shines through with zero milky white slab.
+// - Preserves sharp optical refraction bevels, chromatic dispersion, dark creases & speculars
+//   at high fidelity even over empty Win11 Acrylic (`optical_delta`), while keeping the flat
+//   interior crystal-clear (scaled down to ~0 at `glass_opacity == 0` so there is zero milky fog).
 // - Over scrolling video cards or playing video (high `s.a`): smoothly ramps to 1.0 for full
-//   real-time optical Snell refraction & chromatic dispersion.
+//   real-time optical Snell refraction & chromatic dispersion of live content.
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
@@ -37,8 +38,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let glass_col_srgb = pow(glass_col_lin, vec3<f32>(1.0 / 2.2));
 
     let glass_op = clamp(u_bridge.y, 0.0, 1.0);
-    let empty_strength = pow(glass_op, 1.15) * 0.72;
-    let content_presence = smoothstep(0.18, 0.72, s.a);
+    // Measure how much the lens optically deviated from the underlying virtual acrylic
+    // (high at refracted bevels, chromatic dispersion, speculars & dark inner crease; ~0 in flat center)
+    let optical_delta = clamp(length(glass_col_lin - c_lin.rgb) * 5.2, 0.0, 1.0);
+    let interior_strength = pow(glass_op, 1.45) * 0.52;
+    let bevel_presence = smoothstep(0.04, 0.38, optical_delta) * 0.94;
+    let empty_strength = max(interior_strength, bevel_presence);
+
+    let content_presence = smoothstep(0.18, 0.68, s.a);
     let glass_strength = mix(empty_strength, 1.0, content_presence);
     let eff_a = clamp(g_lin.a * glass_strength, 0.0, 1.0);
     let out_rgb = glass_col_srgb * eff_a + s.rgb * (1.0 - eff_a);

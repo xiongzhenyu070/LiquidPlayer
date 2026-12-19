@@ -247,11 +247,11 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     let to_mouse = u_glob.mouse_pos - center;
     let mouse_dir = normalize(to_mouse + vec2<f32>(0.001, -0.001));
     let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
-    let mouse_prox = exp(-mouse_dist / (180.0 * dpi));
-    let live_light = normalize(mix(vec2<f32>(-0.36, -0.92), mouse_dir, 0.35 + mouse_prox * 0.58));
-    let dir_spec = pow(max(dot(grad2, live_light), 0.0), 2.5);
-    let back_spec = pow(max(dot(grad2, -live_light), 0.0), 3.0) * 0.50;
-    let mouse_sheen = mouse_prox * (0.14 + hover * 0.26);
+    let mouse_prox = exp(-mouse_dist / (92.0 * dpi));
+    let live_light = normalize(mix(vec2<f32>(-0.36, -0.92), mouse_dir, 0.42 + mouse_prox * 0.54 + press * 0.25));
+    let dir_spec = pow(max(dot(grad2, live_light), 0.0), 2.8);
+    let back_spec = pow(max(dot(grad2, -live_light), 0.0), 3.2) * 0.52;
+    let mouse_sheen = mouse_prox * (0.22 + hover * 0.32 + press * 0.28);
     let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
     let panel_v = clamp((local_p.y + half_sz.y) / max(in.rect.w, 1.0), 0.0, 1.0);
     let is_candy = u_glob.theme_mode > 0.5;

@@ -480,6 +480,16 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
 
                 if self.anim.dragging_seek {
                     self.update_seek_from_mouse(false);
+                } else if let Some(sw) = self.anim.dragging_switch {
+                    self.anim.switch_drag_moved += moved_dist;
+                    if let Some(rect) = self.last_ui.as_ref().and_then(|u| u.hits.iter().find(|h| h.id == sw).map(|h| h.rect)) {
+                        let ratio = ((self.mouse_pos[0] - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+                        match sw {
+                            WidgetId::TopThemeToggle => { self.anim.theme_morph.value = ratio; self.anim.theme_morph.target = ratio; }
+                            WidgetId::TopSchemeToggle => { self.anim.scheme_morph.value = ratio; self.anim.scheme_morph.target = ratio; }
+                            _ => {}
+                        }
+                    }
                 } else if self.anim.dragging_glass_opacity {
                     self.update_glass_opacity_from_mouse();
                 } else if self.anim.dragging_volume {
@@ -534,6 +544,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 // 2. Hit-test UI widgets
                 let hit = self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]);
                 self.anim.active_pressed = hit;
+                self.anim.press_drag_origin = self.mouse_pos;
+                if matches!(hit, Some(WidgetId::TopThemeToggle | WidgetId::TopSchemeToggle)) {
+                    self.anim.dragging_switch = hit;
+                    self.anim.switch_drag_moved = 0.0;
+                }
 
                 match hit {
                     Some(WidgetId::SeekBar) => {
@@ -643,7 +658,32 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
 
                 let pressed = self.anim.active_pressed.take();
-                if !was_carousel_drag {
+                let mut was_switch_scrub = false;
+                if let Some(sw) = self.anim.dragging_switch.take() {
+                    if self.anim.switch_drag_moved > 6.0 {
+                        was_switch_scrub = true;
+                        match sw {
+                            WidgetId::TopThemeToggle => {
+                                let target_theme = if self.anim.theme_morph.value >= 0.5 { GlassTheme::Candy } else { GlassTheme::LiquidNative };
+                                self.anim.theme = target_theme;
+                                self.anim.theme_morph.set_target(if target_theme == GlassTheme::Candy { 1.0 } else { 0.0 });
+                                self.config.set_glass_theme(target_theme);
+                                self.config.save();
+                            }
+                            WidgetId::TopSchemeToggle => {
+                                let target_scheme = if self.anim.scheme_morph.value >= 0.5 { ColorScheme::Light } else { ColorScheme::Dark };
+                                if target_scheme != self.anim.color_scheme { self.apply_scheme_toggle(WidgetId::TopSchemeToggle); } else { self.anim.scheme_morph.set_target(if target_scheme == ColorScheme::Light { 1.0 } else { 0.0 }); }
+                                let _ = target_scheme;
+                                self.config.save();
+                                if let Some(ref w) = self.window {
+                                    let _ = w;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !was_carousel_drag && !was_switch_scrub {
                     let released_over = self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]);
                     if let (Some(p), Some(r)) = (pressed, released_over) {
                         if p == r {

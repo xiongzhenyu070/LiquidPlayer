@@ -17,8 +17,8 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
 
     lr.appearance = Appearance {
         dark: is_dark,
-        // Strictly 0.0 at glass_opacity == 0 so crystal mode has zero milky wash
-        transparency: (op_curve * 0.44 + (1.0 - clarity) * 0.14).clamp(0.0, 0.62),
+        // Strictly 0.0 at glass_opacity == 0 so crystal mode has zero milky wash (both Home & Video!)
+        transparency: (op_curve * 0.34 + (1.0 - clarity) * 0.10).clamp(0.0, 0.52),
         reduce_transparency: false,
         increase_contrast: false,
         reduce_motion: false,
@@ -53,11 +53,13 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
             continue;
         }
 
-        let scale = 1.0 + p.hover * 0.020 - p.press * 0.022;
+        let scale = 1.0 + p.hover * 0.020 - p.press * 0.018;
+        let stretch_x = 1.0 + p.vel_x.abs().clamp(0.0, 0.85) * 0.12 - p.vel_y.abs().clamp(0.0, 0.85) * 0.045;
+        let stretch_y = 1.0 + p.vel_y.abs().clamp(0.0, 0.85) * 0.12 - p.vel_x.abs().clamp(0.0, 0.85) * 0.045;
         let cx = (p.rect.x + p.rect.w * 0.5) * inv_dpi;
         let cy = (p.rect.y + p.rect.h * 0.5) * inv_dpi;
-        let w = p.rect.w * inv_dpi * scale;
-        let h = p.rect.h * inv_dpi * scale;
+        let w = p.rect.w * inv_dpi * scale * stretch_x;
+        let h = p.rect.h * inv_dpi * scale * stretch_y;
         let rx = cx - w * 0.5;
         let ry = cy - h * 0.5;
         let rect = LrRect::new(rx, ry, w, h);
@@ -76,37 +78,38 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
             } else {
                 Material::clear()
             };
-            m.frost = (op_curve * 0.30).clamp(0.0, 0.38);
-            m.specular = 0.18;
-            m.rim = 0.12;
+            m.frost = (op_curve * 0.22).clamp(0.0, 0.30);
+            m.specular = 0.20;
+            m.rim = 0.13;
+            m.rim_shade = 0.09 + op_curve * 0.03;
             m.hairline = 0.16;
-            m.edge = 0.38;
+            m.edge = 0.44;
             m
         } else {
-            // Pure optical crystal glass: zero milky frost at 0%, crisp optical edge refraction
+            // Pure optical crystal glass: zero milky frost at 0%, crisp optical edge refraction + inner crease
             let mut reg = Material::clear();
-            reg.frost = (op_curve * 0.36 + (1.0 - clarity) * 0.12).clamp(0.0, 0.52);
+            reg.frost = (op_curve * 0.24 + (1.0 - clarity) * 0.10).clamp(0.0, 0.38);
             if !is_dark {
-                reg.specular = 0.16;
-                reg.rim = 0.10;
-                reg.rim_shade = 0.06 + op_curve * 0.04;
-                reg.hairline = 0.16;
-                reg.edge = 0.38;
+                reg.specular = 0.20;
+                reg.rim = 0.12;
+                reg.rim_shade = 0.10 + op_curve * 0.04;
+                reg.hairline = 0.18;
+                reg.edge = 0.46;
                 reg.shadow = Shadow {
                     offset_y: 5.0,
                     blur: 13.0,
-                    opacity: 0.08 + op_curve * 0.05,
+                    opacity: 0.07 + op_curve * 0.05,
                 };
             } else {
-                reg.specular = 0.18;
-                reg.rim = 0.12;
-                reg.rim_shade = 0.05;
-                reg.hairline = 0.16;
-                reg.edge = 0.36;
+                reg.specular = 0.22;
+                reg.rim = 0.14;
+                reg.rim_shade = 0.08;
+                reg.hairline = 0.18;
+                reg.edge = 0.44;
                 reg.shadow = Shadow {
                     offset_y: 6.0,
                     blur: 15.0,
-                    opacity: 0.14 + op_curve * 0.06,
+                    opacity: 0.13 + op_curve * 0.06,
                 };
             }
             reg

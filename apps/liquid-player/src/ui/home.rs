@@ -50,7 +50,7 @@ pub(super) fn build_efficiency_home(
     let hero_y = content_top - scroll_y;
     let hero_rect = Rect::new(pad_x + hero_slide_x, hero_y, content_w, hero_h);
     let clip_top = (74.0 * s).round() as i32;
-    let content_clip = Some([0, clip_top, win_w as i32, win_h as i32]);
+    let content_clip: Option<[i32; 4]> = None;
 
     let pal = theme_palette(anim.theme, anim.color_scheme);
     if hero_y + hero_h > 0.0 && hero_alpha > 0.01 {
