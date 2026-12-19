@@ -274,10 +274,10 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         bg_has_content > 0.5
     );
 
-    // Fullscreen modal scrim: clean light dim without glass rim or white haze
+    // Fullscreen modal scrim: subtle tint without blacking out the blurred Acrylic backdrop
     let is_fullscreen_scrim = radius < 1.0 && in.rect.z > u_glob.screen_size.x * 0.85;
     if (is_fullscreen_scrim) {
-        let scrim_a = select(0.28, 0.14, is_light) * opacity;
+        let scrim_a = select(0.08, 0.06, is_light) * opacity;
         let scrim_col = select(vec3<f32>(0.02, 0.03, 0.06), vec3<f32>(0.90, 0.93, 0.98), is_light);
         return vec4<f32>(scrim_col * scrim_a, scrim_a);
     }
@@ -293,28 +293,27 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         select(0.0, op_curve * 0.18, is_modal) + hover * 0.032 + press * 0.032,
         is_light
     );
-    let candy_tint = mix(vec3<f32>(0.76, 0.90, 1.0), vec3<f32>(0.98, 0.80, 1.0), panel_u);
+    let candy_tint = mix(vec3<f32>(0.68, 0.84, 0.96), vec3<f32>(0.92, 0.72, 0.94), panel_u);
     let body_col = select(
         select(vec3<f32>(0.86, 0.92, 1.0), vec3<f32>(1.0, 1.0, 1.0), is_light),
         mix(vec3<f32>(0.97, 0.99, 1.0), candy_tint, 0.32),
         is_candy
     );
 
-    // Dynamic prism & scene-colored specular: vivid chromatic caustics over color/dark,
-    // restrained crystal glint (never milky white fog!) over bright solid backgrounds
+    // Dynamic prism & scene-colored specular: restrained so it never double-stacks over liquid-rust Pass 2
     let edge_phase = 0.5 + 0.5 * sin(atan2(grad2.y, grad2.x) * 2.0 + u_glob.time * 0.4 + mouse_prox * 2.4);
     let prism_spec = mix(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(1.0, 0.86, 0.98), edge_phase);
     let scene_tinted_spec = mix(prism_spec, clamp(bg_rgb * 0.55 + vec3<f32>(0.45), vec3<f32>(0.0), vec3<f32>(1.0)), bg_has_content * clamp(bg_chroma * 1.4, 0.0, 0.72));
     let bright_damp = 1.0 - smoothstep(0.55, 0.90, bg_luma) * 0.55;
     let spec_a = clamp(
-        fresnel_rim * (dir_spec * 0.36 + back_spec * 0.16 + mouse_sheen * 0.72 + hover * 0.14) * bright_damp
-        + top_gloss,
+        (fresnel_rim * (dir_spec * 0.36 + back_spec * 0.16 + mouse_sheen * 0.72 + hover * 0.14) * bright_damp
+        + top_gloss) * select(0.75, 0.52, is_candy),
         0.0,
-        0.62
+        select(0.42, 0.30, is_candy)
     );
     let spec_col = select(
         scene_tinted_spec,
-        mix(scene_tinted_spec, candy_tint, 0.40),
+        mix(scene_tinted_spec, candy_tint, 0.28),
         is_candy
     );
 
@@ -336,16 +335,17 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     out_rgb = line_col * line_a + out_rgb * (1.0 - line_a);
     out_a = line_a + out_a * (1.0 - line_a);
 
-    // Tactile liquid click ripple & optical burst when clicked/toggled
-    if (click_glow > 0.02) {
+    // Tactile liquid click ripple & optical burst when genuinely clicked/dragged (never triggered by resting glow)
+    if (click_glow > 0.18) {
+        let cg = clamp((click_glow - 0.18) / 0.82, 0.0, 1.0);
         let norm_r = length(local_p / max(half_sz, vec2<f32>(1.0)));
-        let ring_r = mix(0.18, 1.25, clamp(1.0 - click_glow * 0.72, 0.0, 1.0));
+        let ring_r = mix(0.18, 1.25, clamp(1.0 - cg * 0.72, 0.0, 1.0));
         let ring = exp(-pow((norm_r - ring_r) * 3.8, 2.0));
         let core = exp(-norm_r * 1.9) * 0.45;
-        let burst_a = clamp((ring * 0.34 + core * 0.24 + fresnel_rim * 0.28) * click_glow, 0.0, 0.58);
+        let burst_a = clamp((ring * 0.26 + core * 0.18 + fresnel_rim * 0.20) * cg, 0.0, 0.32);
         let burst_col = select(
             vec3<f32>(0.92, 0.97, 1.0),
-            mix(vec3<f32>(0.68, 0.90, 1.0), vec3<f32>(1.0, 0.80, 1.0), panel_u),
+            mix(vec3<f32>(0.68, 0.86, 0.98), vec3<f32>(0.94, 0.74, 0.96), panel_u),
             is_candy
         );
         out_rgb = burst_col * burst_a + out_rgb * (1.0 - burst_a);

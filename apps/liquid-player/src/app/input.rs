@@ -44,32 +44,36 @@ impl LiquidPlayerApp {
                 self.config.wave_transition = !self.config.wave_transition;
                 self.config.save();
                 self.anim.show_toast(if self.config.wave_transition {
-                    "已开启切换波浪动效"
+                    crate::i18n::tr("已开启切换波浪动效", "Wave transition enabled")
                 } else {
-                    "已关闭切换波浪动效"
+                    crate::i18n::tr("已关闭切换波浪动效", "Wave transition disabled")
                 });
             }
             WidgetId::SetTogglePreview => {
                 self.config.preview_enabled = !self.config.preview_enabled;
                 self.config.save();
                 self.anim.show_toast(if self.config.preview_enabled {
-                    "已开启预选自动预览"
+                    crate::i18n::tr("已开启预选自动预览", "Hover preview enabled")
                 } else {
-                    "已关闭预选自动预览"
+                    crate::i18n::tr("已关闭预选自动预览", "Hover preview disabled")
                 });
             }
             WidgetId::SetCyclePreviewDur => {
                 let sec = self.config.cycle_preview_duration();
                 self.config.save();
-                self.anim.show_toast(format!("预览时长：{sec} 秒"));
+                self.anim.show_toast(if crate::i18n::is_en() {
+                    format!("Preview duration: {sec}s")
+                } else {
+                    format!("预览时长：{sec} 秒")
+                });
             }
             WidgetId::SetToggleResume => {
                 self.config.resume_playback = !self.config.resume_playback;
                 self.config.save();
                 self.anim.show_toast(if self.config.resume_playback {
-                    "已开启断点续播"
+                    crate::i18n::tr("已开启断点续播", "Resume playback enabled")
                 } else {
-                    "已关闭断点续播"
+                    crate::i18n::tr("已关闭断点续播", "Resume playback disabled")
                 });
             }
             WidgetId::SetToggleRememberVol => {
@@ -81,28 +85,28 @@ impl LiquidPlayerApp {
                 }
                 self.config.save();
                 self.anim.show_toast(if self.config.remember_volume {
-                    "已开启记住音量"
+                    crate::i18n::tr("已开启记住音量", "Remember volume enabled")
                 } else {
-                    "已关闭记住音量"
+                    crate::i18n::tr("已关闭记住音量", "Remember volume disabled")
                 });
             }
             WidgetId::SetToggleDefaultHome => {
                 if self.config.default_home_style == "vinyl" {
                     self.config.default_home_style = "efficiency".to_string();
                     self.anim.set_home_style(HomeStyle::Efficiency);
-                    self.anim.show_toast("默认视图：效率网格");
+                    self.anim.show_toast(crate::i18n::tr("默认视图：效率网格", "Default view: Grid"));
                 } else {
                     self.config.default_home_style = "vinyl".to_string();
                     self.anim.set_home_style(HomeStyle::VinylFlow);
-                    self.anim.show_toast("默认视图：唱片氛围");
+                    self.anim.show_toast(crate::i18n::tr("默认视图：唱片氛围", "Default view: Vinyl"));
                 }
                 self.config.save();
             }
             WidgetId::SetGlassQuality(q_idx) => {
                 let (val, label) = match q_idx {
-                    1 => ("frosted", "质感：柔和磨砂"),
-                    2 => ("lite", "质感：精简省电"),
-                    _ => ("liquid", "质感：满血液态"),
+                    1 => ("frosted", crate::i18n::tr("质感：柔和磨砂", "Quality: Frosted")),
+                    2 => ("lite", crate::i18n::tr("质感：精简省电", "Quality: Lite")),
+                    _ => ("liquid", crate::i18n::tr("质感：满血液态", "Quality: Liquid")),
                 };
                 self.config.glass_quality = val.to_string();
                 self.config.save();
@@ -120,9 +124,9 @@ impl LiquidPlayerApp {
                     });
                 }
                 self.anim.show_toast(if self.config.audio_passthrough {
-                    "已开启：音频源码直通"
+                    crate::i18n::tr("已开启：音频源码直通", "Audio passthrough enabled")
                 } else {
-                    "已关闭：音频源码直通"
+                    crate::i18n::tr("已关闭：音频源码直通", "Audio passthrough disabled")
                 });
             }
             WidgetId::SetToggleExclusive => {
@@ -137,9 +141,9 @@ impl LiquidPlayerApp {
                     });
                 }
                 self.anim.show_toast(if self.config.audio_exclusive {
-                    "已开启：WASAPI 独占音频"
+                    crate::i18n::tr("已开启：WASAPI 独占音频", "WASAPI exclusive enabled")
                 } else {
-                    "已关闭：WASAPI 独占音频"
+                    crate::i18n::tr("已关闭：WASAPI 独占音频", "WASAPI exclusive disabled")
                 });
             }
             WidgetId::SetToggleHdrPeak => {
@@ -154,18 +158,18 @@ impl LiquidPlayerApp {
                     });
                 }
                 self.anim.show_toast(if self.config.hdr_compute_peak {
-                    "已开启：HDR 动态峰值计算"
+                    crate::i18n::tr("已开启：HDR 动态峰值计算", "HDR dynamic peak enabled")
                 } else {
-                    "已关闭：HDR 动态峰值计算"
+                    crate::i18n::tr("已关闭：HDR 动态峰值计算", "HDR dynamic peak disabled")
                 });
             }
             WidgetId::SetToggleHdrOutput => {
                 self.config.hdr_output = !self.config.hdr_output;
                 self.config.save();
                 self.anim.show_toast(if self.config.hdr_output {
-                    "已开启真 HDR 直出（重启生效）"
+                    crate::i18n::tr("已开启真 HDR 直出（重启生效）", "Native HDR enabled (restart)")
                 } else {
-                    "已关闭真 HDR 直出（重启生效）"
+                    crate::i18n::tr("已关闭真 HDR 直出（重启生效）", "Native HDR disabled (restart)")
                 });
             }
             WidgetId::TopBackHome => {
@@ -234,7 +238,7 @@ impl LiquidPlayerApp {
                                 let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
                             }
                         }
-                        self.anim.show_toast("已在文件资源管理器中定位");
+                        self.anim.show_toast(crate::i18n::tr("已在文件资源管理器中定位", "Revealed in Explorer"));
                     }
                 }
                 self.anim.close_context_menu();
@@ -306,7 +310,11 @@ impl LiquidPlayerApp {
                 if let Some(ref mpv) = self.mpv {
                     mpv.toggle_mute();
                     let st = mpv.state_snapshot();
-                    self.anim.show_toast(if !st.muted { "已静音" } else { "取消静音" });
+                    self.anim.show_toast(if !st.muted {
+                        crate::i18n::tr("已静音", "Muted")
+                    } else {
+                        crate::i18n::tr("取消静音", "Unmuted")
+                    });
                 }
             }
             WidgetId::SpeedCycle => {
@@ -318,19 +326,43 @@ impl LiquidPlayerApp {
                         .unwrap_or(2);
                     let next_sp = SPEED_PRESETS[(pos + 1) % SPEED_PRESETS.len()];
                     mpv.set_speed(next_sp);
-                    self.anim.show_toast(format!("倍速 {next_sp}x"));
+                    self.anim.show_toast(if crate::i18n::is_en() {
+                        format!("Speed {next_sp}x")
+                    } else {
+                        format!("倍速 {next_sp}x")
+                    });
                 }
             }
             WidgetId::AudioTrackCycle => {
                 if let Some(ref mpv) = self.mpv {
                     let aid = mpv.cycle_audio_track();
-                    self.anim.show_toast(format!("音轨: {aid}"));
+                    let label = match aid.as_str() {
+                        "默认" => crate::i18n::tr("默认", "Default").to_string(),
+                        "切换" => crate::i18n::tr("切换", "Switched").to_string(),
+                        "关闭" => crate::i18n::tr("关闭", "Off").to_string(),
+                        other => other.to_string(),
+                    };
+                    self.anim.show_toast(if crate::i18n::is_en() {
+                        format!("Audio: {label}")
+                    } else {
+                        format!("音轨: {label}")
+                    });
                 }
             }
             WidgetId::SubTrackCycle => {
                 if let Some(ref mpv) = self.mpv {
                     let sid = mpv.cycle_subtitle_track();
-                    self.anim.show_toast(format!("字幕: {sid}"));
+                    let label = match sid.as_str() {
+                        "默认" => crate::i18n::tr("默认", "Default").to_string(),
+                        "切换" => crate::i18n::tr("切换", "Switched").to_string(),
+                        "关闭" => crate::i18n::tr("关闭", "Off").to_string(),
+                        other => other.to_string(),
+                    };
+                    self.anim.show_toast(if crate::i18n::is_en() {
+                        format!("Subtitles: {label}")
+                    } else {
+                        format!("字幕: {label}")
+                    });
                 }
             }
             WidgetId::FullscreenToggle => {

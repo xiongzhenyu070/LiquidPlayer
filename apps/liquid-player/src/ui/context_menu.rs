@@ -52,31 +52,31 @@ fn parse_fps(raw: &str) -> Option<f64> {
 pub fn probe_media_details(item: &MediaItem) -> MediaFileDetails {
     let file_size_str = std::fs::metadata(&item.path)
         .map(|m| format_bytes(m.len()))
-        .unwrap_or_else(|_| "未知".to_string());
+        .unwrap_or_else(|_| crate::i18n::tr("未知", "Unknown").to_string());
 
     let mut details = MediaFileDetails {
         title: item.title.clone(),
         full_path: item.path.display().to_string(),
         kind_label: match item.kind {
-            MediaKind::Audio => "音频文件".to_string(),
-            MediaKind::Video => "视频文件".to_string(),
+            MediaKind::Audio => crate::i18n::tr("音频文件", "Audio File").to_string(),
+            MediaKind::Video => crate::i18n::tr("视频文件", "Video File").to_string(),
         },
         file_size_str,
         duration_str: if item.duration_sec > 0.5 {
             fmt_time(item.duration_sec)
         } else {
-            "未知".to_string()
+            crate::i18n::tr("未知", "Unknown").to_string()
         },
         resolution_str: if item.kind == MediaKind::Audio {
-            "纯音频".to_string()
+            crate::i18n::tr("纯音频", "Audio Only").to_string()
         } else {
-            "未知".to_string()
+            crate::i18n::tr("未知", "Unknown").to_string()
         },
         video_codec_str: item
             .path
             .extension()
             .map(|e| e.to_string_lossy().to_uppercase())
-            .unwrap_or_else(|| "未知".to_string()),
+            .unwrap_or_else(|| crate::i18n::tr("未知", "Unknown").to_string()),
         fps_str: "-".to_string(),
         audio_str: "-".to_string(),
         bitrate_str: "-".to_string(),
@@ -236,13 +236,13 @@ pub(super) fn build_context_menu(
     let start_y = menu_r.y + 8.0 * s;
 
     let details_lbl = if item_is_audio {
-        "查看音频详细信息"
+        crate::i18n::tr("查看音频详细信息", "Audio Details")
     } else {
-        "查看视频详细信息"
+        crate::i18n::tr("查看视频详细信息", "Video Details")
     };
 
     for (i, (wid, text)) in [
-        (WidgetId::ContextMenuRevealExplorer, "在文件资源管理器中打开"),
+        (WidgetId::ContextMenuRevealExplorer, crate::i18n::tr("在文件资源管理器中打开", "Reveal in Explorer")),
         (WidgetId::ContextMenuShowDetails, details_lbl),
     ]
     .into_iter()
@@ -369,7 +369,7 @@ pub(super) fn build_media_info_modal(
     let head_y = card_r.y + 18.0 * s;
     labels.push(TextLabel {
         layer: UiLayer::Overlay,
-        text: "媒体详细信息".to_string(),
+        text: crate::i18n::tr("媒体详细信息", "Media Details").to_string(),
         x: card_r.x + 24.0 * s,
         y: head_y + 4.0 * s,
         max_w: 200.0 * s,
@@ -400,15 +400,15 @@ pub(super) fn build_media_info_modal(
     });
 
     let rows: [(&str, &str); 9] = [
-        ("名称", details.title.as_str()),
-        ("类型", details.kind_label.as_str()),
-        ("大小", details.file_size_str.as_str()),
-        ("时长", details.duration_str.as_str()),
-        ("分辨率", details.resolution_str.as_str()),
-        ("视频编码", details.video_codec_str.as_str()),
-        ("帧率", details.fps_str.as_str()),
-        ("音频", details.audio_str.as_str()),
-        ("路径", details.full_path.as_str()),
+        (crate::i18n::tr("名称", "Name"), details.title.as_str()),
+        (crate::i18n::tr("类型", "Type"), details.kind_label.as_str()),
+        (crate::i18n::tr("大小", "Size"), details.file_size_str.as_str()),
+        (crate::i18n::tr("时长", "Duration"), details.duration_str.as_str()),
+        (crate::i18n::tr("分辨率", "Resolution"), details.resolution_str.as_str()),
+        (crate::i18n::tr("视频编码", "Codec"), details.video_codec_str.as_str()),
+        (crate::i18n::tr("帧率", "Frame Rate"), details.fps_str.as_str()),
+        (crate::i18n::tr("音频", "Audio"), details.audio_str.as_str()),
+        (crate::i18n::tr("路径", "Path"), details.full_path.as_str()),
     ];
 
     let body_x = card_r.x + 22.0 * s;
@@ -472,7 +472,11 @@ pub(super) fn build_media_info_modal(
     if details.bitrate_str != "-" && y + 18.0 * s <= bottom + 4.0 * s {
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: format!("总码率：{}", details.bitrate_str),
+            text: if crate::i18n::is_en() {
+                format!("Bitrate: {}", details.bitrate_str)
+            } else {
+                format!("总码率：{}", details.bitrate_str)
+            },
             x: body_x + 8.0 * s,
             y: y + 2.0 * s,
             max_w: body_w - 16.0 * s,

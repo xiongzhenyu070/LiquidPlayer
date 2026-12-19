@@ -82,7 +82,7 @@ pub(super) fn build_settings_modal(
     let head_y = card_r.y + 18.0 * s;
     labels.push(TextLabel {
         layer: UiLayer::Overlay,
-        text: "偏好设置".to_string(),
+        text: crate::i18n::tr("偏好设置", "Preferences").to_string(),
         x: card_r.x + 24.0 * s,
         y: head_y + 4.0 * s,
         max_w: 140.0 * s,
@@ -144,8 +144,8 @@ pub(super) fn build_settings_modal(
     let tab_gen_r = Rect::new(tab_r.x, tab_r.y, tab_w * 0.5, tab_h);
     let tab_abt_r = Rect::new(tab_r.x + tab_w * 0.5, tab_r.y, tab_w * 0.5, tab_h);
     for (r, txt, active, wid) in [
-        (tab_gen_r, "常规", anim.settings_tab == 0, WidgetId::SettingsTabGeneral),
-        (tab_abt_r, "关于", anim.settings_tab == 1, WidgetId::SettingsTabAbout),
+        (tab_gen_r, crate::i18n::tr("常规", "General"), anim.settings_tab == 0, WidgetId::SettingsTabGeneral),
+        (tab_abt_r, crate::i18n::tr("关于", "About"), anim.settings_tab == 1, WidgetId::SettingsTabAbout),
     ] {
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
@@ -331,12 +331,20 @@ pub(super) fn build_settings_modal(
         // 1. 深浅外观
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "外观模式", "白天与黑夜调色板即时切换", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("外观模式", "Appearance"),
+                crate::i18n::tr("白天与黑夜调色板即时切换", "Instant Light / Dark palette switch"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleScheme,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "黑夜", "白天", anim.color_scheme == ColorScheme::Light,
+                crate::i18n::tr("黑夜", "Dark"),
+                crate::i18n::tr("白天", "Light"),
+                anim.color_scheme == ColorScheme::Light,
             );
         }
         y += row_h + row_gap;
@@ -344,12 +352,20 @@ pub(super) fn build_settings_modal(
         // 2. 玻璃主题
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "玻璃风格", "原生清透光学 / 糖果极光质感", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("玻璃风格", "Glass Style"),
+                crate::i18n::tr("原生清透光学 / 糖果极光质感", "Native crystal optics / Candy aurora"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleTheme,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "原生", "糖果", anim.theme == GlassTheme::Candy,
+                crate::i18n::tr("原生", "Native"),
+                crate::i18n::tr("糖果", "Candy"),
+                anim.theme == GlassTheme::Candy,
             );
         }
         y += row_h + row_gap;
@@ -365,8 +381,8 @@ pub(super) fn build_settings_modal(
             push_row_label(
                 &mut *labels,
                 y,
-                "液态玻璃不透明度",
-                "左滑清透通亮 · 右滑柔光磨砂（实时生效）",
+                crate::i18n::tr("液态玻璃不透明度", "Glass Opacity"),
+                crate::i18n::tr("左滑清透通亮 · 右滑柔光磨砂（实时生效）", "Clear crystal to soft frost (live)"),
                 op_lbl_w,
             );
             let track_x = body_x + body_w - slider_w - 14.0 * s;
@@ -410,12 +426,20 @@ pub(super) fn build_settings_modal(
         // 3. 切换波浪动效
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "切换波浪动效", "切换主题/日夜时触发全屏玻璃波浪", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("切换波浪动效", "Wave Transition"),
+                crate::i18n::tr("切换主题/日夜时触发全屏玻璃波浪", "Glass wave ripple on theme switch"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleWave,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.wave_transition,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.wave_transition,
             );
         }
         y += row_h + row_gap;
@@ -426,7 +450,13 @@ pub(super) fn build_settings_modal(
             let prev_seg_w = 90.0 * s;
             let prev_lbl_w = (body_w - dur_w - prev_seg_w - 44.0 * s).max(110.0 * s);
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "预选自动预览", "停留卡片自动试播，划过不乱播", prev_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("预选自动预览", "Hover Preview"),
+                crate::i18n::tr("停留卡片自动试播，划过不乱播", "Auto-preview after hovering a card"),
+                prev_lbl_w,
+            );
             let sw_y = y + (row_h - seg_h) * 0.5;
             let dur_r = Rect::new(body_x + body_w - dur_w - 12.0 * s, sw_y, dur_w, seg_h);
             let mut dur_p = GlassPanel::capsule(dur_r, seg_h * 0.5);
@@ -439,7 +469,11 @@ pub(super) fn build_settings_modal(
             panels.push(dur_p);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
-                text: format!("{}秒", cfg.preview_duration_secs),
+                text: if crate::i18n::is_en() {
+                    format!("{}s", cfg.preview_duration_secs)
+                } else {
+                    format!("{}秒", cfg.preview_duration_secs)
+                },
                 x: dur_r.x,
                 y: dur_r.y + 6.0 * s,
                 max_w: dur_r.w,
@@ -459,7 +493,9 @@ pub(super) fn build_settings_modal(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetTogglePreview,
                 Rect::new(dur_r.x - prev_seg_w - 8.0 * s, sw_y, prev_seg_w, seg_h),
-                "关", "开", cfg.preview_enabled,
+                crate::i18n::tr("关", "Off"),
+                crate::i18n::tr("开", "On"),
+                cfg.preview_enabled,
             );
         }
         y += row_h + row_gap;
@@ -467,12 +503,20 @@ pub(super) fn build_settings_modal(
         // 5. 自动续播进度
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "断点续播", "再次打开视频时自动跳到上次进度", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("断点续播", "Resume Playback"),
+                crate::i18n::tr("再次打开视频时自动跳到上次进度", "Continue from last saved position"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleResume,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.resume_playback,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.resume_playback,
             );
         }
         y += row_h + row_gap;
@@ -480,12 +524,20 @@ pub(super) fn build_settings_modal(
         // 6. 记住上次音量
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "记住音量", "重启播放器后保持上次调整的音量", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("记住音量", "Remember Volume"),
+                crate::i18n::tr("重启播放器后保持上次调整的音量", "Keep volume across restarts"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleRememberVol,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.remember_volume,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.remember_volume,
             );
         }
         y += row_h + row_gap;
@@ -493,12 +545,20 @@ pub(super) fn build_settings_modal(
         // 7. 默认首页视图
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "默认首页视图", "启动时打开效率网格或唱片氛围", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("默认首页视图", "Default Home"),
+                crate::i18n::tr("启动时打开效率网格或唱片氛围", "Start in Grid or 3D Vinyl view"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleDefaultHome,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "效率", "唱片", cfg.default_home_style == "vinyl",
+                crate::i18n::tr("效率", "Grid"),
+                crate::i18n::tr("唱片", "Vinyl"),
+                cfg.default_home_style == "vinyl",
             );
         }
         y += row_h + row_gap;
@@ -508,7 +568,13 @@ pub(super) fn build_settings_modal(
             let q_total_w = 186.0 * s;
             let q_lbl_w = (body_w - q_total_w - 36.0 * s).max(110.0 * s);
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "液态玻璃质感", "满血液态 / 柔和磨砂 / 精简省电", q_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("液态玻璃质感", "Glass Quality"),
+                crate::i18n::tr("满血液态 / 柔和磨砂 / 精简省电", "Liquid / Frosted / Lite"),
+                q_lbl_w,
+            );
             let q_idx = match cfg.glass_quality.as_str() {
                 "frosted" => 1u8,
                 "lite" => 2u8,
@@ -541,7 +607,12 @@ pub(super) fn build_settings_modal(
             pill.shadow = 0.25;
             pill.tint_rgba = pal.accent_pill;
             panels.push(pill);
-            for (i, qlbl) in ["液态", "磨砂", "精简"].iter().enumerate() {
+            let q_labels = if crate::i18n::is_en() {
+                ["Liquid", "Frost", "Lite"]
+            } else {
+                ["液态", "磨砂", "精简"]
+            };
+            for (i, qlbl) in q_labels.iter().enumerate() {
                 let sr = Rect::new(q_x + 3.0 * s + (i as f32) * seg3_w, q_y + 2.0 * s, seg3_w, seg_h - 4.0 * s);
                 let active = q_idx == i as u8;
                 if false {
@@ -582,12 +653,20 @@ pub(super) fn build_settings_modal(
         // 9. 音频源码直通
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "音频源码直通", "杜比全景声 / TrueHD / DTS-HD 直出功放", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("音频源码直通", "Audio Passthrough"),
+                crate::i18n::tr("杜比全景声 / TrueHD / DTS-HD 直出功放", "Bitstream Atmos / TrueHD / DTS-HD"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetTogglePassthrough,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.audio_passthrough,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.audio_passthrough,
             );
         }
         y += row_h + row_gap;
@@ -595,12 +674,20 @@ pub(super) fn build_settings_modal(
         // 10. WASAPI 独占音频
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "WASAPI 独占音频", "绕过系统混音器以匹配源码采样率", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("WASAPI 独占音频", "WASAPI Exclusive"),
+                crate::i18n::tr("绕过系统混音器以匹配源码采样率", "Bypass mixer for bit-perfect output"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleExclusive,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.audio_exclusive,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.audio_exclusive,
             );
         }
         y += row_h + row_gap;
@@ -608,12 +695,20 @@ pub(super) fn build_settings_modal(
         // 11. HDR 动态峰值计算
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "HDR 动态峰值计算", "实时分析每帧亮度以优化色调映射", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("HDR 动态峰值计算", "HDR Dynamic Peak"),
+                crate::i18n::tr("实时分析每帧亮度以优化色调映射", "Per-frame luminance tone mapping"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleHdrPeak,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.hdr_compute_peak,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.hdr_compute_peak,
             );
         }
         y += row_h + row_gap;
@@ -621,12 +716,20 @@ pub(super) fn build_settings_modal(
         // 12. 真 HDR 显示器直出
         if row_visible(y) {
             push_row_bg(&mut *panels, y);
-            push_row_label(&mut *labels, y, "真 HDR 显示器直出", "实验性 scRGB 16bit 直出（重启生效）", std_lbl_w);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("真 HDR 显示器直出", "Native HDR Output"),
+                crate::i18n::tr("实验性 scRGB 16bit 直出（重启生效）", "Experimental scRGB 16-bit (restart)"),
+                std_lbl_w,
+            );
             push_seg_switch(
                 &mut *panels, &mut *labels, &mut *hits, anim,
                 WidgetId::SetToggleHdrOutput,
                 Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
-                "关闭", "开启", cfg.hdr_output,
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.hdr_output,
             );
         }
     } else {
@@ -658,7 +761,10 @@ pub(super) fn build_settings_modal(
         });
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: "一个优雅、小巧的液态玻璃媒体播放器（仍在开发中）".to_string(),
+            text: crate::i18n::tr(
+                "一个优雅、小巧的液态玻璃媒体播放器（仍在开发中）",
+                "An elegant, lightweight Liquid Glass media player (in development)",
+            ).to_string(),
             x: body_x + 18.0 * s,
             y: y + 48.0 * s,
             max_w: body_w - 36.0 * s,
@@ -674,7 +780,7 @@ pub(super) fn build_settings_modal(
         y += hero_h + 18.0 * s;
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: "致谢开源项目".to_string(),
+            text: crate::i18n::tr("致谢开源项目", "Open-Source Credits").to_string(),
             x: body_x + 4.0 * s,
             y,
             max_w: body_w - 8.0 * s,

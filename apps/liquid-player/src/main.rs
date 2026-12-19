@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod i18n;
 mod library;
 mod single_instance;
 mod ui;
@@ -121,6 +122,7 @@ fn main() {
     };
 
     init_logging();
+    i18n::init_system_language();
 
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,

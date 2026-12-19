@@ -100,10 +100,13 @@ impl LiquidPlayerApp {
             };
             if let Err(e) = mpv.load_file(&item.path, resume) {
                 log::error!("Failed to play {}: {e}", item.path.display());
-                self.anim.show_toast("无法打开该媒体文件");
+                self.anim.show_toast(crate::i18n::tr("无法打开该媒体文件", "Failed to open media file"));
             } else if let Some(sec) = resume {
-                self.anim
-                    .show_toast(format!("已从 {} 续播", fmt_time(sec)));
+                self.anim.show_toast(if crate::i18n::is_en() {
+                    format!("Resumed from {}", fmt_time(sec))
+                } else {
+                    format!("已从 {} 续播", fmt_time(sec))
+                });
             }
         }
         if let Some(ref w) = self.window {
@@ -138,7 +141,7 @@ impl LiquidPlayerApp {
                 for sub in &pending_subs {
                     let _ = mpv.add_external_subtitle(sub);
                 }
-                self.anim.show_toast("已挂载外挂字幕");
+                self.anim.show_toast(crate::i18n::tr("已挂载外挂字幕", "Subtitle loaded"));
             }
         }
     }
@@ -166,11 +169,11 @@ impl LiquidPlayerApp {
                 all_media.extend_from_slice(VIDEO_EXTENSIONS);
                 all_media.extend_from_slice(AUDIO_EXTENSIONS);
                 let picked = rfd::FileDialog::new()
-                    .set_title("选择媒体或字幕文件")
-                    .add_filter("所有支持媒体", &all_media)
-                    .add_filter("视频文件", VIDEO_EXTENSIONS)
-                    .add_filter("音频文件", AUDIO_EXTENSIONS)
-                    .add_filter("外挂字幕", SUBTITLE_EXTENSIONS)
+                    .set_title(crate::i18n::tr("选择媒体或字幕文件", "Open Media or Subtitle"))
+                    .add_filter(crate::i18n::tr("所有支持媒体", "All Media"), &all_media)
+                    .add_filter(crate::i18n::tr("视频文件", "Video Files"), VIDEO_EXTENSIONS)
+                    .add_filter(crate::i18n::tr("音频文件", "Audio Files"), AUDIO_EXTENSIONS)
+                    .add_filter(crate::i18n::tr("外挂字幕", "Subtitles"), SUBTITLE_EXTENSIONS)
                     .pick_files();
                 flag.store(false, Ordering::SeqCst);
                 if let Some(files) = picked {
@@ -195,7 +198,7 @@ impl LiquidPlayerApp {
             .name("folder-dialog".into())
             .spawn(move || {
                 let picked = rfd::FileDialog::new()
-                    .set_title("导入视频文件夹")
+                    .set_title(crate::i18n::tr("导入视频文件夹", "Import Media Folder"))
                     .pick_folder();
                 flag.store(false, Ordering::SeqCst);
                 if let Some(folder) = picked {
@@ -275,8 +278,8 @@ impl LiquidPlayerApp {
                 crate::window_fx::apply_window_theme(win, next == ColorScheme::Dark);
             }
             self.anim.show_toast(match next {
-                ColorScheme::Dark => "已切换：黑夜模式",
-                ColorScheme::Light => "已切换：白天模式",
+                ColorScheme::Dark => crate::i18n::tr("已切换：黑夜模式", "Dark mode"),
+                ColorScheme::Light => crate::i18n::tr("已切换：白天模式", "Light mode"),
             });
         }
     }
@@ -289,8 +292,8 @@ impl LiquidPlayerApp {
             self.config.set_glass_theme(next);
             self.config.save();
             self.anim.show_toast(match next {
-                GlassTheme::LiquidNative => "已切换：原生液态玻璃",
-                GlassTheme::Candy => "已切换：糖果液态主题",
+                GlassTheme::LiquidNative => crate::i18n::tr("已切换：原生液态玻璃", "Theme: Native Glass"),
+                GlassTheme::Candy => crate::i18n::tr("已切换：糖果液态主题", "Theme: Candy Glass"),
             });
         }
     }
@@ -317,9 +320,9 @@ impl LiquidPlayerApp {
             self.play_library_index(next as usize);
         } else {
             self.anim.show_toast(if delta < 0 {
-                "已是第一部"
+                crate::i18n::tr("已是第一部", "First item")
             } else {
-                "已是最后一部"
+                crate::i18n::tr("已是最后一部", "Last item")
             });
         }
     }

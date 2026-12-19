@@ -23,7 +23,14 @@ use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::Window;
+use winit::window::{Icon, Window};
+
+fn load_app_icon() -> Option<Icon> {
+    const ICO_BYTES: &[u8] = include_bytes!("../../../../assets/liquid-player.ico");
+    let img = image::load_from_memory(ICO_BYTES).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).ok()
+}
 
 const SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
@@ -320,10 +327,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             UserEvent::FolderPicked(folder) => {
                 if let Some(idx) = self.library.add_folder_shallow(&folder) {
                     self.anim.select_carousel(idx, self.library.items.len());
-                    self.anim
-                        .show_toast(format!("已导入文件夹，共 {} 项", self.library.items.len()));
+                    let msg = if crate::i18n::is_en() {
+                        format!("Imported folder ({} items)", self.library.items.len())
+                    } else {
+                        format!("已导入文件夹，共 {} 项", self.library.items.len())
+                    };
+                    self.anim.show_toast(msg);
                 } else {
-                    self.anim.show_toast("该目录未找到音视频文件");
+                    self.anim.show_toast(crate::i18n::tr("该目录未找到音视频文件", "No media files found"));
                 }
                 if let Some(ref w) = self.window {
                     w.request_redraw();
@@ -337,12 +348,20 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             return;
         }
 
-        let attrs = Window::default_attributes()
+        let icon = load_app_icon();
+        let mut attrs = Window::default_attributes()
             .with_title("LiquidPlayer")
             .with_decorations(false)
             .with_transparent(true)
             .with_inner_size(LogicalSize::new(1180.0, 720.0))
-            .with_min_inner_size(LogicalSize::new(720.0, 460.0));
+            .with_min_inner_size(LogicalSize::new(720.0, 460.0))
+            .with_window_icon(icon.clone());
+
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_taskbar_icon(icon);
+        }
 
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -383,15 +402,15 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             Ok(engine) => Some(engine),
             Err(err) => {
                 log::error!("libmpv initialization error: {err}");
-                self.anim.show_toast("未找到 libmpv-2.dll");
+                self.anim.show_toast(crate::i18n::tr("未找到 libmpv-2.dll", "libmpv-2.dll not found"));
                 None
             }
         };
 
         let toast_msg = if mpv.as_ref().map(|m| m.is_zero_copy()).unwrap_or(false) {
-            "硬件解码已就绪".to_string()
+            crate::i18n::tr("硬件解码已就绪", "Hardware decoding ready").to_string()
         } else {
-            "液态玻璃播放器已就绪".to_string()
+            crate::i18n::tr("液态玻璃播放器已就绪", "LiquidPlayer ready").to_string()
         };
         self.anim.show_toast(toast_msg);
 
@@ -459,7 +478,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 } else if is_media_file(&path) || is_subtitle_file(&path) {
                     self.open_file_and_play(&path);
                 } else {
-                    self.anim.show_toast("不支持的文件格式");
+                    self.anim.show_toast(crate::i18n::tr("不支持的文件格式", "Unsupported file format"));
                 }
             }
 
@@ -766,7 +785,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     if self.config.remember_volume {
                         self.config.saved_volume = next_v;
                     }
-                    self.anim.show_toast(format!("音量 {:.0}%", next_v));
+                    self.anim.show_toast(if crate::i18n::is_en() {
+                        format!("Volume {:.0}%", next_v)
+                    } else {
+                        format!("音量 {:.0}%", next_v)
+                    });
                 }
 
                 if let Some(ref w) = self.window {
@@ -862,7 +885,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         if self.anim.page == AppPage::Playing {
                             if let Some(ref mpv) = self.mpv {
                                 mpv.seek_relative(-5.0);
-                                self.anim.show_toast("快退 5 秒");
+                                self.anim.show_toast(crate::i18n::tr("快退 5 秒", "Back 5s"));
                             }
                         } else if self.anim.selected_idx > 0 {
                             self.anim.select_carousel(
@@ -875,7 +898,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         if self.anim.page == AppPage::Playing {
                             if let Some(ref mpv) = self.mpv {
                                 mpv.seek_relative(5.0);
-                                self.anim.show_toast("快进 5 秒");
+                                self.anim.show_toast(crate::i18n::tr("快进 5 秒", "Forward 5s"));
                             }
                         } else {
                             let n = self.library.items.len();
@@ -891,7 +914,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                             if self.config.remember_volume {
                                 self.config.saved_volume = v;
                             }
-                            self.anim.show_toast(format!("音量 {:.0}%", v));
+                            self.anim.show_toast(if crate::i18n::is_en() {
+                                format!("Volume {:.0}%", v)
+                            } else {
+                                format!("音量 {:.0}%", v)
+                            });
                         }
                     }
                     KeyCode::ArrowDown => {
@@ -901,7 +928,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                             if self.config.remember_volume {
                                 self.config.saved_volume = v;
                             }
-                            self.anim.show_toast(format!("音量 {:.0}%", v));
+                            self.anim.show_toast(if crate::i18n::is_en() {
+                                format!("Volume {:.0}%", v)
+                            } else {
+                                format!("音量 {:.0}%", v)
+                            });
                         }
                     }
                     _ => {}

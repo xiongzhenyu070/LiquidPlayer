@@ -2,6 +2,11 @@
 
 > 按时间倒序追加，最新记录放最上面。每条控制在 3–5 行内。
 
+## 2026-12-19 | Antigravity | `ai/antigravity/v0.2-polish` (merged into `main`)
+- **改动**：① 修复二级菜单 `fs_downsample`/`fs_backdrop_blur` 黑板问题（保留预乘 Alpha + 13 点双环高斯模糊，极淡 scrim）；② 恢复并精修糖果主题（冰蓝/薄荷青/樱粉紫柔和棱镜边，去红噪块、去常驻爆闪、去奶糖发白，修 `"原生/糖果"` 对比度）；③ 启用 `image/ico` 内嵌任务栏图标并保留 `WS_SYSMENU`；④ 新增零依赖 `i18n.rs`（自动跟随系统首选语言切换中/英文，支持 `LIQUID_PLAYER_LANG` 覆盖）并全面接入 UI/弹窗/提示文案；⑤ 重写高颜值双语 `README.md` 与 `README_ZH.md`。
+- **验证**：`cargo check --workspace` 与 `cargo test --workspace` 全绿（含新增 `i18n` 单测），实机 `--release` 验收通过。
+- **下一步**：待用户确认后 `git push` 至 GitHub，并规划 `v0.2.0` 正式打包发版。
+
 ## 2026-12-19 | Antigravity | `ai/antigravity/v0.2-polish`
 - **改动**：① 柔化 `acrylic_prepare`/`acrylic_merge` 虚拟光场并把 `card_glass` 卡片阴影改为带边界衰减的高斯阴影（消除方框裁边）；② 二级菜单（播放列表/设置/媒体详情）统一接入 `pass1d_secondary_backdrop_blur` 实时高斯模糊遮罩；③ 所有开关支持点击弹跳与拖拽切换，拖拽/按压增强 `liquid-rust` 折射与高光；④ 效率视图新增右键液态玻璃菜单（资源管理器定位 + `ffprobe` 媒体详细信息弹窗）。
 - **验证**：`cargo check --workspace` 零错误零警告，`cargo test --workspace` 全绿（14 passed, 0 failed）。

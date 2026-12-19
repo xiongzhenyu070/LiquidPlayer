@@ -223,7 +223,7 @@ impl MediaLibrary {
         let title = clean_path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "未命名媒体".to_string());
+            .unwrap_or_else(|| crate::i18n::tr("未命名媒体", "Untitled Media").to_string());
         let ext_tag = clean_path
             .extension()
             .map(|e| e.to_string_lossy().to_uppercase())
@@ -248,9 +248,9 @@ impl MediaLibrary {
             id,
             title,
             subtitle_tag: if kind == MediaKind::Audio {
-                format!("{ext_tag} · 本地音频")
+                format!("{ext_tag} · {}", crate::i18n::tr("本地音频", "Local Audio"))
             } else {
-                format!("{ext_tag} · 本地媒体")
+                format!("{ext_tag} · {}", crate::i18n::tr("本地媒体", "Local Video"))
             },
             path: clean_path.clone(),
             resume_sec: 0.0,
@@ -353,36 +353,69 @@ impl MediaLibrary {
         if let Some(demo_path) = locate_demo_video() {
             if self.items.is_empty() {
                 // Seed 4 curated showcase chapters with distinct ambient palettes for instant CoverFlow testing
-                let chapters = [
-                    (
-                        1u64,
-                        "极光琉璃 · 1080P 60Hz 折射样片",
-                        "1080P60 · 实时液态折射演示",
-                        [0.18, 0.68, 0.98],
-                        [0.58, 0.24, 0.94],
-                    ),
-                    (
-                        2u64,
-                        "星云紫霞 · 边缘高斯微模糊测试",
-                        "1080P60 · 缩放窗口体验留白氛围",
-                        [0.92, 0.30, 0.62],
-                        [0.42, 0.22, 0.88],
-                    ),
-                    (
-                        3u64,
-                        "翡翠深海 · RK4 弹簧阻尼动效",
-                        "1080P60 · 滚轮或方向键 Q 弹切碟",
-                        [0.12, 0.80, 0.64],
-                        [0.14, 0.44, 0.86],
-                    ),
-                    (
-                        4u64,
-                        "琥珀流金 · 全局底层取色毛玻璃",
-                        "1080P60 · 拖入任意本地电影即播",
-                        [0.95, 0.56, 0.20],
-                        [0.72, 0.22, 0.48],
-                    ),
-                ];
+                let chapters = if crate::i18n::is_en() {
+                    [
+                        (
+                            1u64,
+                            "Aurora Glass · 1080p60 Refraction Demo",
+                            "1080p60 · Real-time optical refraction",
+                            [0.18, 0.68, 0.98],
+                            [0.58, 0.24, 0.94],
+                        ),
+                        (
+                            2u64,
+                            "Nebula Violet · Edge Blur Showcase",
+                            "1080p60 · Resize to explore ambient glow",
+                            [0.92, 0.30, 0.62],
+                            [0.42, 0.22, 0.88],
+                        ),
+                        (
+                            3u64,
+                            "Deep Emerald · RK4 Spring Physics",
+                            "1080p60 · Scroll or arrow keys to spin",
+                            [0.12, 0.80, 0.64],
+                            [0.14, 0.44, 0.86],
+                        ),
+                        (
+                            4u64,
+                            "Amber Gold · Adaptive Frosted Glass",
+                            "1080p60 · Drop any local media to play",
+                            [0.95, 0.56, 0.20],
+                            [0.72, 0.22, 0.48],
+                        ),
+                    ]
+                } else {
+                    [
+                        (
+                            1u64,
+                            "极光琉璃 · 1080P 60Hz 折射样片",
+                            "1080P60 · 实时液态折射演示",
+                            [0.18, 0.68, 0.98],
+                            [0.58, 0.24, 0.94],
+                        ),
+                        (
+                            2u64,
+                            "星云紫霞 · 边缘高斯微模糊测试",
+                            "1080P60 · 缩放窗口体验留白氛围",
+                            [0.92, 0.30, 0.62],
+                            [0.42, 0.22, 0.88],
+                        ),
+                        (
+                            3u64,
+                            "翡翠深海 · RK4 弹簧阻尼动效",
+                            "1080P60 · 滚轮或方向键 Q 弹切碟",
+                            [0.12, 0.80, 0.64],
+                            [0.14, 0.44, 0.86],
+                        ),
+                        (
+                            4u64,
+                            "琥珀流金 · 全局底层取色毛玻璃",
+                            "1080P60 · 拖入任意本地电影即播",
+                            [0.95, 0.56, 0.20],
+                            [0.72, 0.22, 0.48],
+                        ),
+                    ]
+                };
                 for (salt, title, tag, p_rgb, s_rgb) in chapters {
                     self.items.push(MediaItem {
                         id: hash_path(&demo_path, salt),

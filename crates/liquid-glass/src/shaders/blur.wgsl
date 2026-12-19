@@ -33,8 +33,7 @@ fn fs_downsample(in: VsOut) -> @location(0) vec4<f32> {
     sum += textureSample(src_tex, src_sampler, in.uv + half_px);
     sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(half_px.x, -half_px.y));
     sum += textureSample(src_tex, src_sampler, in.uv + vec2<f32>(-half_px.x, half_px.y));
-    let rgb = (sum * 0.125).rgb;
-    return vec4<f32>(rgb, 1.0);
+    return sum * 0.125;
 }
 
 @fragment
@@ -43,30 +42,31 @@ fn fs_passthrough(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 // Secondary-menu backdrop Gaussian blur (Settings, Playlist Drawer, Media Details Modal).
-// Reuses BlurUniforms: offset = strength (0..1), _pad = is_light (0.0 dark, 1.0 light).
+// Reuses BlurUniforms: offset = strength (0..1). Preserves premultiplied alpha so Win11 Acrylic stays translucent.
 @fragment
 fn fs_backdrop_blur(in: VsOut) -> @location(0) vec4<f32> {
     let strength = clamp(u_blur.offset, 0.0, 1.0);
-    let is_light = u_blur._pad > 0.5;
-    let lod = mix(0.6, 3.2, strength);
-    let radius = u_blur.texel_size * mix(1.0, 12.0, strength);
+    let lod = mix(0.5, 2.8, strength);
+    let radius = u_blur.texel_size * mix(1.0, 18.0, strength);
+    let uv_min = vec2<f32>(0.002);
+    let uv_max = vec2<f32>(0.998);
 
-    var sum = textureSampleLevel(src_tex, src_sampler, in.uv, lod) * 0.24;
-    let d1 = vec2<f32>(radius.x, 0.0);
-    let d2 = vec2<f32>(0.0, radius.y);
-    let d3 = radius * 0.72;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + d1, vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.10;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv - d1, vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.10;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + d2, vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.10;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv - d2, vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.10;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + d3, vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.09;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv - d3, vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.09;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + vec2<f32>(d3.x, -d3.y), vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.09;
-    sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + vec2<f32>(-d3.x, d3.y), vec2<f32>(0.002), vec2<f32>(0.998)), lod) * 0.09;
+    // 13-tap dual-ring premultiplied Gaussian kernel (weights: 0.20 + 4*0.09 + 8*0.055 = 1.00)
+    var sum = textureSampleLevel(src_tex, src_sampler, clamp(in.uv, uv_min, uv_max), lod) * 0.20;
 
-    let scrim_rgb = select(vec3<f32>(0.04, 0.05, 0.08), vec3<f32>(0.93, 0.95, 0.98), is_light);
-    let scrim_a = strength * select(0.42, 0.34, is_light);
-    let out_rgb = mix(sum.rgb, scrim_rgb, scrim_a);
-    let out_a = clamp(max(sum.a, strength * 0.45), 0.0, 1.0);
-    return vec4<f32>(out_rgb, out_a);
+    let w_in = 0.09;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let ang = f32(i) * 1.5707963 + 0.39269908;
+        let ofs = vec2<f32>(cos(ang), sin(ang)) * radius * 0.50;
+        sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + ofs, uv_min, uv_max), lod) * w_in;
+    }
+
+    let w_out = 0.055;
+    for (var j = 0u; j < 8u; j = j + 1u) {
+        let ang = f32(j) * 0.78539816 + 0.19634954;
+        let ofs = vec2<f32>(cos(ang), sin(ang)) * radius;
+        sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + ofs, uv_min, uv_max), lod) * w_out;
+    }
+
+    return clamp(sum, vec4<f32>(0.0), vec4<f32>(1.0));
 }

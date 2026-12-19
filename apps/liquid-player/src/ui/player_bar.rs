@@ -381,7 +381,11 @@ pub(super) fn build_playlist_drawer(
 
     labels.push(TextLabel {
         layer: UiLayer::Overlay,
-        text: format!("播放队列 ({})", items.len()),
+        text: if crate::i18n::is_en() {
+            format!("Playlist ({})", items.len())
+        } else {
+            format!("播放队列 ({})", items.len())
+        },
         x: drect.x + 20.0 * s,
         y: drect.y + 16.0 * s,
         max_w: dw - 40.0 * s,

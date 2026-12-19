@@ -1,69 +1,132 @@
+<div align="center">
+
 # LiquidPlayer
 
-你是否已经受够了各大播放器越做越臃肿、广告与杂乱弹窗满屏，早已审美疲劳？  
-面对 VLC 这样简单强大、但界面还停留在上个时代的播放器，有没有想过找一个既干净、又顺眼的替代品？
+**A refined, native Rust media player with real-time Liquid Glass optics.**
 
-现在 **LiquidPlayer** 来了。它用 **Rust** 从零编写，把通透的液态玻璃视觉和轻巧的高性能解码揉到一起，让你以更优雅的方式打开手里的每一部影片、每一张唱片。
+Built from scratch with `wgpu`, `libmpv`, and closed-form spring physics — no bloat, no ads, no legacy UI.
+
+<p>
+  <img alt="Rust 2021" src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" />
+  <img alt="wgpu" src="https://img.shields.io/badge/Graphics-wgpu%20%7C%20DX12%20%2F%20Vulkan-3b82f6?style=flat-square" />
+  <img alt="libmpv" src="https://img.shields.io/badge/Engine-libmpv%20%2F%20FFmpeg-22c55e?style=flat-square" />
+  <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-a855f7?style=flat-square" />
+  <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0ea5e9?style=flat-square" />
+</p>
+
+**English** · [简体中文](README_ZH.md)
+
+</div>
 
 ---
 
-## 核心特性
+Tired of bloated media players filled with pop-ups, ads, and cluttered toolbars?  
+Or love how clean and reliable VLC is, while wishing it looked like a modern native app?
 
-- **通透的液态玻璃界面**：实时边缘折射、高光描边、微色散与高斯模糊；支持「白天 / 黑夜」与「原生 / 糖果」双套主题切换，切换时带全屏波浪过渡动效，全部交互由弹性物理驱动。
-- **轻巧高性能播放引擎**：基于 `libmpv` / FFmpeg 硬件加速与高帧率图形渲染，流畅支持 4K/8K 高帧率 H.265、10-bit / 12-bit、HDR10+ 等视频格式，以及 FLAC / WAV / MP3 / AAC / OGG / DSF / DFF / APE 等常见音频格式。显卡或驱动不支持高效图形后端时会自动降级兼容，不挑设备。
-- **效率片库 + 3D 唱片氛围双模式**：
-  - 默认「效率视图」支持预选自动预览（停留 300ms 起播前 10 秒，不污染续播记录）；
-  - 一键切换或按 `Tab` 进入「唱片氛围」，体验黑胶唱片弹性启停与封面流切换。
-- **开箱即用的桌面体验**：自绘无边框圆角窗口、单实例唤起（双击新文件直接进已有窗口播放）、31 种常见音视频格式关联、断点续播与完整设置持久化。
-- **面向跨平台设计**：`v0.1.0` 首发 Windows，平台相关代码已做条件编译隔离，后续将逐步适配 Linux 与 macOS。
+**LiquidPlayer** pairs true optical Liquid Glass rendering with hardware-accelerated playback in a lightweight Rust desktop app — designed so every video and album feels calm, fluid, and effortless to open.
 
 ---
 
-## 下载与安装（Windows）
+## Highlights
 
-前往 [Releases](../../releases) 下载简体中文安装程序 **`LiquidPlayer-Setup-0.1.1.exe`**：
-- 免管理员权限（默认安装到当前用户目录）；
-- 自动配置开始菜单快捷方式并登记 31 种常见音视频格式，安装完成后可直接在系统「默认应用」中一键设为默认播放器；
-- 便携绿色运行也可直接将 `liquid-player.exe` 与 `libmpv-2.dll` 放在同目录使用，或使用 `packaging/install.ps1` / `packaging/uninstall.ps1`。
+- **Real-Time Liquid Glass Optics & Win11 Native Acrylic**  
+  Combines DirectComposition Acrylic transparency with optical edge refraction, dispersion, rounded elevation shadows, and live Gaussian backdrop blur behind secondary menus (Settings, Playlist, Media Details).
+- **Dual Visual Themes & Wave Transitions**  
+  Switch seamlessly between **Native** and **Candy** glass styles and **Light / Dark** modes with animated full-screen refraction wave transitions. Every switch supports both bouncy clicks and smooth drag gestures.
+- **High-Refresh, Hardware-Accelerated Playback**  
+  Powered by `libmpv` / FFmpeg with D3D11 → GPU interop and automatic fallback to DX12 / OpenGL / software decoding. Smoothly plays 4K/8K high-frame-rate H.265, 10-bit/12-bit, HDR10+, and lossless audio (FLAC, WAV, ALAC, APE, DSF, DFF, MP3, AAC, OGG, Opus).
+- **Grid Library + 3D Vinyl CoverFlow**  
+  - **Grid View**: Hover any card for 300ms to auto-preview the first 10 seconds without polluting resume history; right-click for a Liquid Glass menu to reveal the file in Explorer or inspect full `ffprobe` media details.  
+  - **3D Vinyl View**: Press `Tab` for elastic disc spinning, cover flow navigation, and album-tinted ambient lighting.
+- **Automatic System Language Detection**  
+  Automatically switches UI between **Simplified Chinese** and **English** based on your OS preferred display language (override anytime via `LIQUID_PLAYER_LANG=en` or `zh`).
+- **Thoughtful Desktop Integration**  
+  Frameless rounded window, single-instance handoff, resume playback, persistent preferences, drag-and-drop for media/folders/subtitles, and optional audio passthrough / WASAPI exclusive / HDR output settings.
 
-## 常用快捷键
+---
 
-| 按键 / 手势 | 功能 |
+## Architecture
+
+A clean three-crate Rust workspace keeps platform code isolated for future Linux and macOS ports:
+
+| Crate | Responsibility |
 | :--- | :--- |
-| `Tab` | 在「效率视图」与「唱片氛围」间切换；播放中按 `Tab` 返回片库 |
-| `Space` | 播放 / 暂停 |
-| `←` / `→` | 快退 / 快进 5 秒（唱片模式下切换上一张 / 下一张） |
-| `↑` / `↓` 或滚轮 | 调节音量 / 列表滚动 |
-| `F` 或双击画面 | 切换全屏（`Esc` 退出全屏） |
-| `O` 或直接拖入窗口 | 打开音视频、文件夹或 `.srt` / `.ass` 外挂字幕 |
-| `A` / `S` / `M` | 切换音轨 / 切换字幕 / 静音 |
+| `crates/liquid-glass` | `wgpu` compositor, `liquid-rust` optical bridge, WGSL shaders (Acrylic prepare/merge, Candy glass, Gaussian blur, theme wave, card shadows), `glyphon` text, closed-form spring physics |
+| `crates/mpv-bridge` | Safe `libmpv` lifecycle, D3D11 shared texture interop, playback state, track switching, runtime AV options (passthrough / WASAPI / HDR), metadata & badge formatting |
+| `apps/liquid-player` | `winit` frameless window, DWM Acrylic & icon integration, Grid/Vinyl UI, settings modal, context menu + `ffprobe` probe, auto i18n, persistence, single-instance IPC |
 
-## 从源码构建
+---
 
-1. 安装 **Rust** 工具链（Windows 需 MSVC / Windows SDK）；
-2. 准备 `libmpv-2.dll` 放入 `vendor/mpv/` 或构建输出目录 `target/release/`；
-3. 在仓库根目录执行：
+## Getting Started (Windows)
 
-```bash
+Download the latest release from [Releases](../../releases):
+- **Installer**: Run the setup wizard (no admin privileges required; registers common media formats so you can choose LiquidPlayer in Windows *Default Apps*).
+- **Portable**: Keep `liquid-player.exe` and `libmpv-2.dll` in the same folder and launch directly.
+
+### Build from Source
+
+1. Install **Rust** (MSVC toolchain & Windows SDK on Windows).
+2. Place `libmpv-2.dll` into `vendor/mpv/` (or next to the built binary in `target/release/`).
+3. Run:
+
+```powershell
+cargo check --workspace
 cargo test --workspace
-cargo build --release
+cargo build --release -p liquid-player
 ```
 
-如需打包简体中文安装程序，可用 Inno Setup 6 编译 [`packaging/LiquidPlayer.iss`](packaging/LiquidPlayer.iss)。
+To preview English UI on a Chinese system (or vice versa):
 
-## 开源致谢与协议
+```powershell
+$env:LIQUID_PLAYER_LANG = "en"
+.\target\release\liquid-player.exe
+```
 
-本项目基于 [MIT License](LICENSE) 开源，核心功能与视觉实现站在以下优秀开源项目的基础上：
-
-- [mpv](https://mpv.io/) / [FFmpeg](https://ffmpeg.org/)：音视频解复用与硬件解码核心
-- [wgpu](https://wgpu.rs/) / [winit](https://github.com/rust-windowing/winit) / [glyphon](https://github.com/grovesNL/glyphon)：跨平台现代图形后端、窗口与文本渲染
-- `bilalgursen`、`Antalik Distortion Waves` (MIT)、`glimm` (MIT)：液态玻璃光学与波浪过渡参考实现
+Optional installer packaging uses Inno Setup 6 with [`packaging/LiquidPlayer.iss`](packaging/LiquidPlayer.iss).
 
 ---
 
-## 支持一下（学生党碎碎念）
+## Keyboard Shortcuts
 
-我还是个学生，平时写代码和用 AI（哈基米套餐）确实挺贵的。  
-如果 **LiquidPlayer** 刚好合你胃口、帮到了你，或者你喜欢这种干净克制的播放器，欢迎点个 Star，也可以在爱发电请我喝杯奶茶，帮我续续套餐～
+| Shortcut / Gesture | Action |
+| :--- | :--- |
+| `Tab` | Toggle **Grid** / **3D Vinyl** view (or return to library while playing) |
+| `Space` | Play / Pause |
+| `←` / `→` | Seek ±5s (or switch discs in Vinyl view) |
+| `↑` / `↓` / Scroll | Adjust volume / scroll library & settings |
+| `F` or Double-click | Toggle fullscreen (`Esc` exits fullscreen / closes active overlay) |
+| `O` or Drag & Drop | Open media files, folders, or `.srt` / `.ass` subtitles |
+| `T` | Switch **Native** / **Candy** glass theme |
+| `A` / `S` / `M` | Cycle audio track / cycle subtitles / mute |
+| `PageUp` / `PageDown` | Previous / Next item in playlist |
+| Right-click (Grid) | Liquid Glass context menu (Reveal in Explorer / Media Details) |
 
-- **爱发电主页**：<https://afdian.com/a/aihei555>
+---
+
+## Roadmap
+
+- [x] Real-time Liquid Glass optics + Win11 native Acrylic translucency
+- [x] Grid & 3D Vinyl views, hover preview, single-instance & file associations
+- [x] Secondary-menu Gaussian blur, draggable animated switches & right-click media inspector
+- [x] Automatic English / Simplified Chinese localization
+- [ ] macOS & Linux platform backends
+- [ ] Installer update & polished release packaging for `v0.2.0`
+
+---
+
+## Open-Source Credits & License
+
+Released under the [MIT License](LICENSE). Built with gratitude on top of:
+
+- [mpv](https://mpv.io/) & [FFmpeg](https://ffmpeg.org/) — decoding & playback core
+- [wgpu](https://wgpu.rs/), [winit](https://github.com/rust-windowing/winit), & [glyphon](https://github.com/grovesNL/glyphon) — graphics, windowing, and text rendering
+- [`al1h3n/liquid-rust`](https://github.com/al1h3n/liquid-rust), `bilalgursen`, `Antalik Distortion Waves` (MIT), & `glimm` (MIT) — optical glass and wave transition inspirations
+
+---
+
+## Support the Project
+
+I'm a student building LiquidPlayer in my spare time, and keeping development and AI coding tools running adds up.  
+If LiquidPlayer feels great to use and you'd like to support future updates, a Star or a small coffee on Afdian means a lot!
+
+- **Afdian**: <https://afdian.com/a/aihei555>

@@ -156,7 +156,7 @@ impl LiquidPlayerApp {
                             if idx + 1 < self.library.items.len() {
                                 self.save_current_progress();
                                 self.play_library_index(idx + 1);
-                                self.anim.show_toast("自动连播下一部");
+                                self.anim.show_toast(crate::i18n::tr("自动连播下一部", "Playing next"));
                             }
                         }
                     } else if self.anim.page == AppPage::Playing {
@@ -497,8 +497,8 @@ impl LiquidPlayerApp {
                                 self.config.save();
                                 crate::window_fx::apply_window_theme(win, next == ColorScheme::Dark);
                                 self.anim.show_toast(match next {
-                                    ColorScheme::Dark => "已切换：黑夜模式",
-                                    ColorScheme::Light => "已切换：白天模式",
+                                    ColorScheme::Dark => crate::i18n::tr("已切换：黑夜模式", "Dark mode"),
+                                    ColorScheme::Light => crate::i18n::tr("已切换：白天模式", "Light mode"),
                                 });
                             }
                             if sw.target_theme.is_some() {
@@ -506,8 +506,8 @@ impl LiquidPlayerApp {
                                 self.config.set_glass_theme(next);
                                 self.config.save();
                                 self.anim.show_toast(match next {
-                                    GlassTheme::LiquidNative => "已切换：原生液态玻璃",
-                                    GlassTheme::Candy => "已切换：糖果液态主题",
+                                    GlassTheme::LiquidNative => crate::i18n::tr("已切换：原生液态玻璃", "Theme: Native Glass"),
+                                    GlassTheme::Candy => crate::i18n::tr("已切换：糖果液态主题", "Theme: Candy Glass"),
                                 });
                             }
                         }

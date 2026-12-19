@@ -92,7 +92,7 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetClassLongPtrW, SetWindowLongW, SetWindowPos, GCLP_HBRBACKGROUND,
         GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_SYSMENU,
+        WS_BORDER, WS_CAPTION, WS_DLGFRAME,
     };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -116,7 +116,7 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         // 3. Strip all non-client titlebar/border style bits while preserving WS_THICKFRAME
         //    for smooth edge resizing & Win11 Aero Snap.
         let style = GetWindowLongW(hwnd, GWL_STYLE);
-        let strip_bits = (WS_CAPTION.0 | WS_SYSMENU.0 | WS_DLGFRAME.0 | WS_BORDER.0) as i32;
+        let strip_bits = (WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0) as i32;
         if (style & strip_bits) != 0 {
             let _ = SetWindowLongW(hwnd, GWL_STYLE, style & !strip_bits);
             let _ = SetWindowPos(

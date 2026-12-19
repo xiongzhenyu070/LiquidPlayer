@@ -921,15 +921,21 @@ pub fn build_ui_frame(
 
             // Active media title + live hardware/HDR/Dolby Vision badge
             let title_str = if playback.media_title.is_empty() {
-                "正在播放"
+                crate::i18n::tr("正在播放", "Now Playing")
             } else {
                 playback.media_title.as_str()
             };
             let badge_str = if is_audio_only {
                 active_item
                     .and_then(|it| it.path.extension())
-                    .map(|e| format!("音频 · {}", e.to_string_lossy().to_uppercase()))
-                    .unwrap_or_else(|| "纯音频".to_string())
+                    .map(|e| {
+                        format!(
+                            "{} · {}",
+                            crate::i18n::tr("音频", "Audio"),
+                            e.to_string_lossy().to_uppercase()
+                        )
+                    })
+                    .unwrap_or_else(|| crate::i18n::tr("纯音频", "Audio").to_string())
             } else {
                 playback.tech_badge()
             };
@@ -1048,7 +1054,7 @@ pub fn build_ui_frame(
 
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
-                text: "效率视图".to_string(),
+                text: crate::i18n::tr("效率视图", "Grid").to_string(),
                 x: left_hit.x,
                 y: left_hit.y + 8.0 * s,
                 max_w: left_hit.w,
@@ -1066,7 +1072,7 @@ pub fn build_ui_frame(
             });
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
-                text: "唱片氛围".to_string(),
+                text: crate::i18n::tr("唱片氛围", "Vinyl").to_string(),
                 x: right_hit.x,
                 y: right_hit.y + 8.0 * s,
                 max_w: right_hit.w,
@@ -1179,11 +1185,7 @@ pub fn build_ui_frame(
         };
         th_thumb.ior_strength = 1.25;
         th_thumb.shadow = 0.35;
-        th_thumb.glow = if anim.theme == GlassTheme::Candy {
-            0.45
-        } else {
-            pal.accent_glow
-        } + th_fv * 0.85 + if th_dragging { 0.55 } else { 0.0 };
+        th_thumb.glow = pal.accent_glow + th_fv * 0.85 + if th_dragging { 0.55 } else { 0.0 };
         th_thumb.tint_rgba = if anim.theme == GlassTheme::Candy {
             [0.38, 0.62, 1.0, 0.42]
         } else {
@@ -1195,7 +1197,7 @@ pub fn build_ui_frame(
         let th_right_r = Rect::new(theme_r.x + 2.0 * s + th_half, theme_r.y, th_half, sw_h);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: "原生".to_string(),
+            text: crate::i18n::tr("原生", "Native").to_string(),
             x: th_left_r.x,
             y: th_left_r.y + 6.0 * s,
             max_w: th_left_r.w,
@@ -1205,7 +1207,7 @@ pub fn build_ui_frame(
             color: if anim.theme == GlassTheme::LiquidNative {
                 [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * chrome_alpha) as u8]
             } else {
-                [ts[0], ts[1], ts[2], (225.0 * chrome_alpha) as u8]
+                [ts[0], ts[1], ts[2], (235.0 * chrome_alpha) as u8]
             },
             bold: anim.theme == GlassTheme::LiquidNative,
             centered: true,
@@ -1213,7 +1215,7 @@ pub fn build_ui_frame(
         });
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: "糖果".to_string(),
+            text: crate::i18n::tr("糖果", "Candy").to_string(),
             x: th_right_r.x,
             y: th_right_r.y + 6.0 * s,
             max_w: th_right_r.w,
@@ -1221,9 +1223,9 @@ pub fn build_ui_frame(
             font_size: 11.0 * s,
             line_height: 15.0 * s,
             color: if anim.theme == GlassTheme::Candy {
-                [255, 255, 255, (255.0 * chrome_alpha) as u8]
+                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * chrome_alpha) as u8]
             } else {
-                [ts[0], ts[1], ts[2], (225.0 * chrome_alpha) as u8]
+                [ts[0], ts[1], ts[2], (235.0 * chrome_alpha) as u8]
             },
             bold: anim.theme == GlassTheme::Candy,
             centered: true,

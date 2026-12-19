@@ -350,7 +350,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     let shadow_strength = in.interaction.w;
     let is_fullscreen_scrim = radius < 1.0 && in.rect.z > u_glob.screen_size.x * 0.85;
     if (is_fullscreen_scrim) {
-        let scrim_a = select(0.28, 0.14, u_glob.light_mode > 0.5) * panel_opacity;
+        let scrim_a = select(0.08, 0.06, u_glob.light_mode > 0.5) * panel_opacity;
         let scrim_col = select(vec3<f32>(0.02, 0.03, 0.06), vec3<f32>(0.90, 0.93, 0.98), u_glob.light_mode > 0.5);
         return vec4<f32>(scrim_col * scrim_a, scrim_a);
     }
@@ -535,59 +535,63 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let blur_amt_c = clamp(blur_mix * (0.14 + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.3) * 0.72) * (1.0 - rim_clarity), 0.04, 0.76);
         let sampled_c = sample_liquid_blur(uv_r, uv_g, uv_b, blur_amt_c, dpi, inv_scr);
         under_a = clamp(sampled_c.a, 0.0, 1.0);
-        let clear_base_c = select(vec3<f32>(0.88, 0.92, 0.99), vec3<f32>(0.98, 0.99, 1.0), u_glob.light_mode > 0.5);
-        let straight_c = select(clear_base_c, clamp(sampled_c.rgb / max(under_a, 0.01), vec3<f32>(0.0), vec3<f32>(1.0)), under_a > 0.02);
-        glass_rgb = mix(clear_base_c, straight_c, smoothstep(0.06, 0.35, under_a));
+        // Soft ice-blue <-> sakura-lavender candy base so low-alpha Win11 Acrylic stays candy-tinted (never milky white)
+        let candy_base = select(
+            mix(vec3<f32>(0.16, 0.24, 0.38), vec3<f32>(0.30, 0.18, 0.36), panel_uv.x),
+            mix(vec3<f32>(0.76, 0.89, 1.0), vec3<f32>(0.96, 0.80, 0.98), panel_uv.x),
+            u_glob.light_mode > 0.5
+        );
+        let straight_c = select(candy_base, clamp(sampled_c.rgb / max(under_a, 0.01), vec3<f32>(0.0), vec3<f32>(1.0)), under_a > 0.02);
+        glass_rgb = mix(candy_base, straight_c, smoothstep(0.18, 0.72, under_a));
+        // Protect dark video regions from amplifying compression chroma noise
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        glass_rgb = max(mix(vec3<f32>(bg_luma), glass_rgb, 1.35), vec3<f32>(0.0));
+        let sat_boost = mix(1.0, 1.18, smoothstep(0.06, 0.28, bg_luma));
+        glass_rgb = max(mix(vec3<f32>(bg_luma), glass_rgb, sat_boost), vec3<f32>(0.0));
         if (u_glob.light_mode > 0.5) {
-            let g_op_c = clamp(u_glob.glass_opacity, 0.0, 1.0);
-            glass_rgb = mix(glass_rgb, vec3<f32>(0.96, 0.985, 1.0), pow(g_op_c, 1.45) * 0.14);
+            glass_rgb = mix(glass_rgb, candy_base, 0.22 + hover * 0.05);
         } else {
-            glass_rgb = mix(glass_rgb, vec3<f32>(0.90, 0.94, 1.0), 0.06 + hover * 0.04);
+            glass_rgb = mix(glass_rgb, candy_base, 0.18 + hover * 0.05);
         }
-        glass_rgb = mix(glass_rgb, in.tint.rgb, clamp(in.tint.w * 0.32 + hover * 0.05 + press * 0.06, 0.0, 0.36));
+        glass_rgb = mix(glass_rgb, in.tint.rgb, clamp(in.tint.w * 0.36 + hover * 0.05 + press * 0.06, 0.0, 0.42));
 
         let prog = in.icon_info.z;
         if (prog >= 0.0 && in.icon_info.w > 0.5) {
             let fill_x = -half_sz.x + in.rect.z * clamp(prog, 0.0, 1.0);
             let fill_mask = 1.0 - smoothstep(fill_x - 1.2, fill_x + 1.2, local_p.x);
-            let candy_fill = mix(vec3<f32>(0.42, 0.74, 1.0), vec3<f32>(0.90, 0.64, 0.98), panel_uv.x);
-            glass_rgb = mix(glass_rgb, candy_fill, fill_mask * 0.76);
-            let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.20 * step(0.005, prog);
-            glass_rgb += vec3<f32>(0.85, 0.92, 1.0) * tip_glow;
+            let candy_fill = mix(vec3<f32>(0.42, 0.78, 1.0), vec3<f32>(0.86, 0.62, 0.98), panel_uv.x);
+            glass_rgb = mix(glass_rgb, candy_fill, fill_mask * 0.78);
+            let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.16 * step(0.005, prog);
+            glass_rgb += vec3<f32>(0.76, 0.90, 1.0) * tip_glow;
         }
 
         let to_mouse_c = normalize(u_glob.mouse_pos - center + vec2<f32>(0.001, -0.001));
         let light_dir_c = normalize(mix(vec2<f32>(-0.36, -0.92), to_mouse_c, 0.48));
         let dir_spec_c = pow(max(dot(grad2, light_dir_c), 0.0), 2.4);
         let fresnel_rim_c = exp(-max(-d, 0.0) / (1.55 * dpi));
-        let inner_caustic_c = exp(-abs(-d - 3.0 * dpi) / (1.8 * dpi)) * 0.24;
+        let inner_caustic_c = exp(-abs(-d - 3.0 * dpi) / (1.8 * dpi)) * 0.14;
         let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
         let mouse_prox = exp(-mouse_dist / (96.0 * dpi));
-        let mouse_sheen = mouse_prox * (0.08 + hover * 0.12);
-        let top_gloss = 0.0;
+        let mouse_sheen = mouse_prox * (0.06 + hover * 0.10);
 
-        // Gentle pastel pink-violet / cyan-blue prism rim without overexposure
-        let pink_violet = vec3<f32>(1.0, 0.55, 0.90);
-        let peach_coral = vec3<f32>(1.0, 0.72, 0.54);
-        let cyan_blue = vec3<f32>(0.46, 0.88, 1.0);
-        let irid_phase = 0.5 + 0.5 * sin(grad2.x * 3.14159 + grad2.y * 2.4 + panel_uv.x * 2.2 + u_glob.time * 0.45 + mouse_prox * 2.2);
-        let irid_mix1 = mix(pink_violet, cyan_blue, irid_phase);
-        let irid_rim = mix(irid_mix1, peach_coral, 0.5 + 0.5 * cos(grad2.y * 2.8 - panel_uv.x * 3.0 + u_glob.time * 0.35) * 0.58);
+        // Harmonious ice-blue / mint-cyan / sakura-violet prism rim (cool blues/mints lead, pink accents)
+        let ice_blue = vec3<f32>(0.44, 0.84, 1.0);
+        let mint_cyan = vec3<f32>(0.54, 0.94, 0.90);
+        let sakura_violet = vec3<f32>(0.88, 0.62, 1.0);
+        let blue_mint_t = 0.5 + 0.5 * sin(panel_uv.x * 2.8 + grad2.y * 1.6 + u_glob.time * 0.30);
+        let accent_t = smoothstep(0.30, 0.95, 0.5 + 0.5 * cos(grad2.x * 2.4 - panel_uv.x * 2.6 + u_glob.time * 0.25 + mouse_prox * 1.6)) * 0.55;
+        let irid_rim = mix(mix(ice_blue, mint_cyan, blue_mint_t), sakura_violet, accent_t);
 
         let candy_rim_energy =
-            fresnel_rim_c * (dir_spec_c * 0.22 + hover * 0.08)
-            + inner_caustic_c * (0.45 + dir_spec_c)
-            + top_gloss
+            fresnel_rim_c * (dir_spec_c * 0.14 + hover * 0.06)
+            + inner_caustic_c * (0.35 + dir_spec_c * 0.65)
             + mouse_sheen * fresnel_rim_c;
-        spec_energy = clamp(candy_rim_energy, 0.0, 1.0);
-        glass_rgb += vec3<f32>(0.96, 0.985, 1.0) * candy_rim_energy;
-        glass_rgb += irid_rim * (fresnel_rim_c * (0.38 + dir_spec_c * 0.42 + mouse_prox * 0.26 + hover * 0.16) + inner_caustic_c * 0.85);
-        // Soft highlight roll-off to prevent white clipping
+        spec_energy = clamp(candy_rim_energy, 0.0, 0.85);
+        glass_rgb += vec3<f32>(0.90, 0.95, 1.0) * candy_rim_energy;
+        glass_rgb += irid_rim * (fresnel_rim_c * (0.26 + dir_spec_c * 0.24 + mouse_prox * 0.14 + hover * 0.10) + inner_caustic_c * 0.38);
+        // Soft highlight roll-off to prevent glare/clipping
         let peak_c = max(max(glass_rgb.r, glass_rgb.g), glass_rgb.b);
-        if (peak_c > 0.95) {
-            glass_rgb = glass_rgb * ((0.95 + (peak_c - 0.95) / (1.0 + (peak_c - 0.95) * 2.2)) / peak_c);
+        if (peak_c > 0.92) {
+            glass_rgb = glass_rgb * ((0.92 + (peak_c - 0.92) / (1.0 + (peak_c - 0.92) * 2.6)) / peak_c);
         }
     }
 
@@ -612,11 +616,13 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         glass_rgb = mix(glass_rgb, adaptive_icon_rgb, icon_alpha * 0.96);
     }
 
+    let candy_self_floor = select(0.02, select(0.20, 0.24, u_glob.light_mode > 0.5), is_candy > 0.5);
     let self_a = clamp(
-        select(0.02, 0.03, u_glob.light_mode > 0.5) + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.45) * select(0.28, 0.34, min(in.rect.z, in.rect.w) > 220.0 * dpi)
+        max(select(0.02, 0.03, u_glob.light_mode > 0.5), candy_self_floor)
+        + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.45) * select(0.28, 0.34, min(in.rect.z, in.rect.w) > 220.0 * dpi)
         + hover * 0.06
         + press * 0.08
-        + in.tint.w * 0.35
+        + in.tint.w * select(0.35, 0.46, is_candy > 0.5)
         + spec_energy * 0.65,
         0.0,
         0.95

@@ -146,7 +146,7 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
 
     // Pure crystal interior: virtually 0% haze at low/default opacity so card never looks like frosted plastic
-    let candy_pastel = mix(vec3<f32>(0.62, 0.88, 1.0), vec3<f32>(0.98, 0.72, 1.0), panel_u);
+    let candy_pastel = mix(vec3<f32>(0.56, 0.78, 0.95), vec3<f32>(0.90, 0.66, 0.94), panel_u);
     let base_col = select(
         select(
             mix(vec3<f32>(0.12, 0.16, 0.24), in.tint.rgb, 0.35),
@@ -165,11 +165,11 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
         0.52
     );
     let spec_col = select(disp_rgb, mix(disp_rgb, candy_pastel, 0.55), is_candy);
-    let bright_damp = select(1.0, 0.65, is_light);
+    let bright_damp = select(select(0.88, 0.60, is_candy), select(0.62, 0.46, is_candy), is_light);
     let spec_a = clamp(
-        fresnel_rim * (0.08 + dir_spec * 0.62 + opp_caustic * 0.34 + mouse_prox * (0.14 + hover * 0.28)) * bright_damp,
+        fresnel_rim * (0.08 + dir_spec * 0.46 + opp_caustic * 0.24 + mouse_prox * (0.14 + hover * 0.28)) * bright_damp,
         0.0,
-        0.78
+        select(0.58, 0.42, is_candy)
     );
 
     // Subtle dark optical refraction crease just inside the glass rim (gives unmistakable 3D lens thickness!)
@@ -177,7 +177,7 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let crease_col = vec3<f32>(0.04, 0.07, 0.14);
 
     // Razor-thin optical edge hairline
-    let line_a = outer_line * select(0.22 + hover * 0.14, 0.15 + hover * 0.10, is_light);
+    let line_a = outer_line * select(0.22 + hover * 0.14, 0.15 + hover * 0.10, is_light) * select(1.0, 0.72, is_candy);
     let line_col = select(
         select(vec3<f32>(0.88, 0.95, 1.0), vec3<f32>(0.12, 0.18, 0.32), is_light),
         select(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(0.36, 0.46, 0.80), is_light),

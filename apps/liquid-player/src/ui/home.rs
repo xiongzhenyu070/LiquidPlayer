@@ -55,9 +55,14 @@ pub(super) fn build_efficiency_home(
     let pal = theme_palette(anim.theme, anim.color_scheme);
     if hero_y + hero_h > 0.0 && hero_alpha > 0.01 {
         if hero_rect.y + 44.0 * s > clip_top as f32 {
+            let hero_title = if crate::i18n::is_en() {
+                format!("Library · {} Ready", items.len())
+            } else {
+                format!("高效片库 · {} 部就绪", items.len())
+            };
             labels.push(TextLabel {
                 layer: UiLayer::Content,
-                text: format!("高效片库 · {} 部就绪", items.len()),
+                text: hero_title,
                 x: hero_rect.x + 24.0 * s,
                 y: hero_rect.y + 16.0 * s,
                 max_w: content_w * 0.58,
@@ -73,7 +78,10 @@ pub(super) fn build_efficiency_home(
         if hero_rect.y + 67.0 * s > clip_top as f32 {
             labels.push(TextLabel {
                 layer: UiLayer::Content,
-                text: "支持全格式硬解 · 拖入音视频/文件夹/外挂字幕即播 · 按 Tab 切换 3D 唱片氛围".to_string(),
+                text: crate::i18n::tr(
+                    "支持全格式硬解 · 拖入音视频/文件夹/外挂字幕即播 · 按 Tab 切换 3D 唱片氛围",
+                    "Hardware decoding · Drop media, folders, or subtitles · Press Tab for 3D Vinyl",
+                ).to_string(),
                 x: hero_rect.x + 24.0 * s,
                 y: hero_rect.y + 45.0 * s,
                 max_w: content_w * 0.65,
@@ -104,8 +112,8 @@ pub(super) fn build_efficiency_home(
         );
 
         for (wid, rect, text, primary) in [
-            (WidgetId::HeroOpenVideo, open_video_r, "+ 打开视频", true),
-            (WidgetId::HeroOpenFolder, open_folder_r, "+ 导入目录", false),
+            (WidgetId::HeroOpenVideo, open_video_r, crate::i18n::tr("+ 打开视频", "+ Open"), true),
+            (WidgetId::HeroOpenFolder, open_folder_r, crate::i18n::tr("+ 导入目录", "+ Folder"), false),
         ] {
             let hv = anim.hover_val(wid);
             let pv = anim.press_val(wid);
@@ -282,11 +290,19 @@ pub(super) fn build_efficiency_home(
         }
 
         let sub_text = if item.resume_sec > 1.0 && item.duration_sec > 1.0 {
-            format!(
-                "继续 {} / {}",
-                fmt_time(item.resume_sec),
-                fmt_time(item.duration_sec)
-            )
+            if crate::i18n::is_en() {
+                format!(
+                    "Resume {} / {}",
+                    fmt_time(item.resume_sec),
+                    fmt_time(item.duration_sec)
+                )
+            } else {
+                format!(
+                    "继续 {} / {}",
+                    fmt_time(item.resume_sec),
+                    fmt_time(item.duration_sec)
+                )
+            }
         } else if item.duration_sec > 0.5 {
             format!("{} · {}", item.subtitle_tag, fmt_time(item.duration_sec))
         } else {
@@ -476,12 +492,21 @@ pub(super) fn build_vinyl_coverflow(
     });
 
     let meta = truncate_middle_for_width(
-        &format!(
-            "唱片 {}/{} · {} · 左右滑动或滚轮切碟",
-            active_idx + 1,
-            items.len(),
-            active.subtitle_tag
-        ),
+        &if crate::i18n::is_en() {
+            format!(
+                "Disc {}/{} · {} · Scroll or swipe to switch",
+                active_idx + 1,
+                items.len(),
+                active.subtitle_tag
+            )
+        } else {
+            format!(
+                "唱片 {}/{} · {} · 左右滑动或滚轮切碟",
+                active_idx + 1,
+                items.len(),
+                active.subtitle_tag
+            )
+        },
         title_max_w,
         12.0 * s,
     );
@@ -536,7 +561,7 @@ pub(super) fn build_vinyl_coverflow(
 
     labels.push(TextLabel {
         layer: UiLayer::Overlay,
-        text: "立即播放".to_string(),
+        text: crate::i18n::tr("立即播放", "Play Now").to_string(),
         x: play_rect.x,
         y: play_rect.y + 13.0 * s,
         max_w: play_rect.w,
