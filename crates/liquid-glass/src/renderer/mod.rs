@@ -1149,7 +1149,7 @@ impl LiquidRenderer {
         let need_blur = total_panel_count > 0;
         let pure_video_fast_path =
             !need_blur && card_count == 0 && scene.labels.is_empty() && !use_sweep_target;
-        let use_liquid_rust = !ctx.hdr_active;
+        let use_liquid_rust = scene.theme == GlassTheme::LiquidNative && !ctx.hdr_active;
         let clip_y = scene.content_clip_y.min(sw_h.saturating_sub(1));
 
         if pure_video_fast_path {
@@ -1275,7 +1275,7 @@ impl LiquidRenderer {
                     &swapchain_view
                 };
 
-                let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels);
+                let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels, [sw_w as f32, sw_h as f32]);
                 if !scene.is_video_mode && ctx.transparent_active {
                     let is_light = if scene.color_scheme == ColorScheme::Light { 1.0_f32 } else { 0.0_f32 };
                     let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), 0.0, 0.0];
@@ -1368,11 +1368,11 @@ impl LiquidRenderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    if total_panel_count > 0 {
+                    if overlay_panel_count > 0 {
                         rpass.set_pipeline(&self.ui_overlay_pipeline);
                         rpass.set_bind_group(0, &self.glass_bg, &[]);
                         rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
-                        rpass.draw(0..6, 0..(total_panel_count as u32));
+                        rpass.draw(0..6, (content_panel_count as u32)..(total_panel_count as u32));
                     }
                     if !overlay_labels.is_empty() {
                         let _ = self.overlay_text_renderer.render(

@@ -242,8 +242,8 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
 
     // 1. Real-time optical Liquid Glass Fresnel bevel: live cursor incidence + scene-reactive refraction tint
     let dist_in = max(-d_box, 0.0);
-    let fresnel_rim = exp(-dist_in / (1.55 * dpi));
-    let outer_hairline = exp(-dist_in / (0.85 * dpi));
+    let fresnel_rim = exp(-dist_in / (1.05 * dpi));
+    let outer_hairline = exp(-dist_in / (0.72 * dpi));
     let to_mouse = u_glob.mouse_pos - center;
     let mouse_dir = normalize(to_mouse + vec2<f32>(0.001, -0.001));
     let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
@@ -282,14 +282,15 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(scrim_col * scrim_a, scrim_a);
     }
 
-    // Strictly 0.0 milky interior fill & top_gloss when glass_opacity == 0% (pure crystal clarity!)
-    let top_gloss = pow(clamp(1.0 - panel_v * 2.1, 0.0, 1.0), 2.8) * (g_op * 0.06 + hover * 0.035);
+    // Zero milky interior wash on pills/navbars (Pass A liquid-rust already handles optical refraction & tint);
+    // only large modal sheets get a light readability veil scaled by glass_opacity
+    let top_gloss = 0.0;
     let is_small_btn = min(in.rect.z, in.rect.w) < 46.0 * dpi;
     let is_modal = min(in.rect.z, in.rect.w) > 220.0 * dpi;
-    let op_curve = pow(g_op, 1.15);
+    let op_curve = pow(g_op, 1.45);
     let body_tint_a = select(
-        select(op_curve * 0.22, op_curve * 0.34, is_modal) + select(0.0, op_curve * 0.06, is_small_btn) + hover * 0.04 + press * 0.035,
-        select(op_curve * 0.26, op_curve * 0.38, is_modal) + select(0.0, op_curve * 0.07, is_small_btn) + hover * 0.045 + press * 0.035,
+        select(0.0, op_curve * 0.16, is_modal) + hover * 0.028 + press * 0.032,
+        select(0.0, op_curve * 0.18, is_modal) + hover * 0.032 + press * 0.032,
         is_light
     );
     let candy_tint = mix(vec3<f32>(0.76, 0.90, 1.0), vec3<f32>(0.98, 0.80, 1.0), panel_u);
@@ -304,12 +305,12 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     let edge_phase = 0.5 + 0.5 * sin(atan2(grad2.y, grad2.x) * 2.0 + u_glob.time * 0.4 + mouse_prox * 2.4);
     let prism_spec = mix(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(1.0, 0.86, 0.98), edge_phase);
     let scene_tinted_spec = mix(prism_spec, clamp(bg_rgb * 0.55 + vec3<f32>(0.45), vec3<f32>(0.0), vec3<f32>(1.0)), bg_has_content * clamp(bg_chroma * 1.4, 0.0, 0.72));
-    let bright_damp = 1.0 - smoothstep(0.62, 0.92, bg_luma) * 0.42;
+    let bright_damp = 1.0 - smoothstep(0.55, 0.90, bg_luma) * 0.55;
     let spec_a = clamp(
-        fresnel_rim * (0.14 + dir_spec * 0.56 + back_spec * 0.28 + mouse_sheen + hover * 0.18) * bright_damp
+        fresnel_rim * (dir_spec * 0.36 + back_spec * 0.16 + mouse_sheen * 0.72 + hover * 0.14) * bright_damp
         + top_gloss,
         0.0,
-        0.86
+        0.62
     );
     let spec_col = select(
         scene_tinted_spec,
@@ -319,7 +320,7 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
 
     // Crisp outer optical hairline: adapts live to underlying luminance so edges stay clear on both bright & dark
     let dark_edge_mix = smoothstep(0.48, 0.72, bg_luma);
-    let line_a = outer_hairline * (0.16 + dark_edge_mix * 0.06 + select(0.0, 0.06, is_small_btn) + hover * 0.12);
+    let line_a = outer_hairline * (0.10 + dark_edge_mix * 0.08 + select(0.0, 0.04, is_small_btn) + hover * 0.08);
     let line_col = mix(
         select(vec3<f32>(0.90, 0.96, 1.0), vec3<f32>(0.84, 0.94, 1.0), is_candy),
         select(vec3<f32>(0.10, 0.16, 0.28), vec3<f32>(0.30, 0.44, 0.74), is_candy),

@@ -12,7 +12,7 @@ struct GlassGlobals {
     hdr_mode: f32,        // 0.0 = SDR, 1.0 = scRGB HDR
     sdr_white_scale: f32, // SDR=1.0; scRGB HDR=2.5
     glass_clarity: f32,   // liquid=1.0, frosted=0.5, lite=0.0
-    _pad0: f32,
+    glass_opacity: f32,
 };
 
 struct GlassPanel {
@@ -159,7 +159,7 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
 
     if (icon_id == 1) {
         // Play triangle (pointing right)
-        let pr = vec2<f32>(p.y, -(p.x - 0.08));
+        let pr = vec2<f32>(p.y, p.x + 0.06);
         d = sd_triangle_equilateral(pr, 0.50) - 0.05;
     } else if (icon_id == 2) {
         // Pause twin bars
@@ -270,11 +270,11 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
     } else if (icon_id == 19) {
         // PrevTrack: left bar + left-pointing triangle
         let bar = sd_round_box(p - vec2<f32>(-0.34, 0.0), vec2<f32>(0.07, 0.38), 0.04);
-        let tri = sd_triangle_equilateral(vec2<f32>(-p.y, p.x - 0.14), 0.36) - 0.04;
+        let tri = sd_triangle_equilateral(vec2<f32>(-p.y, -(p.x - 0.14)), 0.36) - 0.04;
         d = min(bar, tri);
     } else if (icon_id == 20) {
         // NextTrack: right-pointing triangle + right bar
-        let tri = sd_triangle_equilateral(vec2<f32>(p.y, -(p.x + 0.14)), 0.36) - 0.04;
+        let tri = sd_triangle_equilateral(vec2<f32>(p.y, p.x + 0.14), 0.36) - 0.04;
         let bar = sd_round_box(p - vec2<f32>(0.34, 0.0), vec2<f32>(0.07, 0.38), 0.04);
         d = min(tri, bar);
     }
@@ -348,6 +348,12 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     let press = in.interaction.y;
     let glow_boost = in.interaction.z;
     let shadow_strength = in.interaction.w;
+    let is_fullscreen_scrim = radius < 1.0 && in.rect.z > u_glob.screen_size.x * 0.85;
+    if (is_fullscreen_scrim) {
+        let scrim_a = select(0.28, 0.14, u_glob.light_mode > 0.5) * panel_opacity;
+        let scrim_col = select(vec3<f32>(0.02, 0.03, 0.06), vec3<f32>(0.90, 0.93, 0.98), u_glob.light_mode > 0.5);
+        return vec4<f32>(scrim_col * scrim_a, scrim_a);
+    }
 
     // Exterior soft dual-depth elevation shadow + subtle ambient rim bloom
     if (d > 0.75) {
@@ -535,7 +541,8 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let bg_luma = dot(glass_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         glass_rgb = max(mix(vec3<f32>(bg_luma), glass_rgb, 1.35), vec3<f32>(0.0));
         if (u_glob.light_mode > 0.5) {
-            glass_rgb = mix(glass_rgb, vec3<f32>(0.94, 0.97, 1.0), 0.20);
+            let g_op_c = clamp(u_glob.glass_opacity, 0.0, 1.0);
+            glass_rgb = mix(glass_rgb, vec3<f32>(0.96, 0.985, 1.0), pow(g_op_c, 1.45) * 0.14);
         } else {
             glass_rgb = mix(glass_rgb, vec3<f32>(0.90, 0.94, 1.0), 0.06 + hover * 0.04);
         }
@@ -551,29 +558,30 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             glass_rgb += vec3<f32>(0.85, 0.92, 1.0) * tip_glow;
         }
 
-        let light_dir_c = normalize(vec2<f32>(-0.42, -0.90));
+        let to_mouse_c = normalize(u_glob.mouse_pos - center + vec2<f32>(0.001, -0.001));
+        let light_dir_c = normalize(mix(vec2<f32>(-0.36, -0.92), to_mouse_c, 0.48));
         let dir_spec_c = pow(max(dot(grad2, light_dir_c), 0.0), 2.4);
-        let fresnel_rim_c = exp(-max(-d, 0.0) * 0.80);
+        let fresnel_rim_c = exp(-max(-d, 0.0) / (1.55 * dpi));
         let inner_caustic_c = exp(-abs(-d - 2.4) * 0.70) * 0.08;
         let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
         let mouse_prox = exp(-mouse_dist * 0.0055);
         let mouse_sheen = mouse_prox * (0.08 + hover * 0.12);
-        let top_gloss = pow(clamp(1.0 - panel_uv.y * 1.45, 0.0, 1.0), 2.4) * (0.05 + hover * 0.04);
+        let top_gloss = 0.0;
 
         // Gentle pastel pink-violet / cyan-blue prism rim without overexposure
         let pink_violet = vec3<f32>(0.96, 0.64, 0.94);
         let cyan_blue = vec3<f32>(0.46, 0.88, 1.0);
-        let irid_phase = 0.5 + 0.5 * sin(grad2.x * 3.14159 + grad2.y * 2.4 + panel_uv.x * 2.2);
+        let irid_phase = 0.5 + 0.5 * sin(grad2.x * 3.14159 + grad2.y * 2.4 + panel_uv.x * 2.2 + u_glob.time * 0.45 + mouse_prox * 2.2);
         let irid_rim = mix(pink_violet, cyan_blue, irid_phase);
 
         let candy_rim_energy =
-            fresnel_rim_c * (0.10 + dir_spec_c * 0.15 + hover * 0.08)
+            fresnel_rim_c * (dir_spec_c * 0.22 + hover * 0.08)
             + inner_caustic_c * (0.45 + dir_spec_c)
             + top_gloss
             + mouse_sheen * fresnel_rim_c;
         spec_energy = clamp(candy_rim_energy, 0.0, 1.0);
         glass_rgb += vec3<f32>(0.96, 0.985, 1.0) * candy_rim_energy;
-        glass_rgb += irid_rim * (fresnel_rim_c * (0.14 + dir_spec_c * 0.16 + hover * 0.09) + inner_caustic_c * 0.25);
+        glass_rgb += irid_rim * (fresnel_rim_c * (0.22 + dir_spec_c * 0.34 + mouse_prox * 0.18 + hover * 0.12) + inner_caustic_c * 0.45);
         // Soft highlight roll-off to prevent white clipping
         let peak_c = max(max(glass_rgb.r, glass_rgb.g), glass_rgb.b);
         if (peak_c > 0.95) {
@@ -603,7 +611,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let self_a = clamp(
-        select(0.14, 0.22, u_glob.light_mode > 0.5)
+        select(0.02, 0.03, u_glob.light_mode > 0.5) + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.45) * select(0.28, 0.34, min(in.rect.z, in.rect.w) > 220.0 * dpi)
         + hover * 0.06
         + press * 0.08
         + in.tint.w * 0.35
