@@ -109,8 +109,9 @@ Optional installer packaging uses Inno Setup 6 with [`packaging/LiquidPlayer.iss
 - [x] Grid & 3D Vinyl views, hover preview, single-instance & file associations
 - [x] Secondary-menu Gaussian blur, draggable animated switches & right-click media inspector
 - [x] Automatic English / Simplified Chinese localization
-- [ ] macOS & Linux platform backends
-- [ ] Installer update & polished release packaging for `v0.2.0`
+- [ ] Linux & Android platform ports
+- [ ] Windows 7 legacy compatibility
+- [ ] Full media library, LAN / SMB (NAS) playback & URL streaming
 
 ---
 
