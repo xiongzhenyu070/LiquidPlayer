@@ -45,9 +45,41 @@ pub enum WidgetId {
     AudioTrackCycle,
     SubTrackCycle,
     FullscreenToggle,
+    DrawerBackdrop,
+    ContextMenuBackdrop,
+    ContextMenuRevealExplorer,
+    ContextMenuShowDetails,
+    MediaInfoBackdrop,
+    MediaInfoCardBody,
+    MediaInfoClose,
     GridCard(usize),
     VinylCard(usize),
     DrawerItem(usize),
+}
+
+impl WidgetId {
+    pub fn is_draggable_switch(self) -> bool {
+        matches!(
+            self,
+            WidgetId::TopThemeToggle
+                | WidgetId::TopSchemeToggle
+                | WidgetId::TopModeEfficiency
+                | WidgetId::TopModeVinyl
+                | WidgetId::SettingsTabGeneral
+                | WidgetId::SettingsTabAbout
+                | WidgetId::SetToggleScheme
+                | WidgetId::SetToggleTheme
+                | WidgetId::SetToggleWave
+                | WidgetId::SetTogglePreview
+                | WidgetId::SetToggleResume
+                | WidgetId::SetToggleRememberVol
+                | WidgetId::SetToggleDefaultHome
+                | WidgetId::SetTogglePassthrough
+                | WidgetId::SetToggleExclusive
+                | WidgetId::SetToggleHdrPeak
+                | WidgetId::SetToggleHdrOutput
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

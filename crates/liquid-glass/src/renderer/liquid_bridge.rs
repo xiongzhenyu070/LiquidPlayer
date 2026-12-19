@@ -137,6 +137,15 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
             mat = mat.tint(active_col);
         }
 
+        // Deepen optical refraction & specular depth while dragging or pressing switches/sliders
+        let drag_boost = (p.press * 0.7 + if p.liquid_knob { 0.65 } else { 0.0 } + (p.glow - 0.5).max(0.0) * 0.6).clamp(0.0, 1.0);
+        if drag_boost > 0.02 {
+            mat.specular = (mat.specular + 0.18 * drag_boost).min(0.85);
+            mat.rim = (mat.rim + 0.12 * drag_boost).min(0.55);
+            mat.edge = (mat.edge + 0.16 * drag_boost).min(0.88);
+            mat.shadow.opacity = (mat.shadow.opacity + 0.06 * drag_boost).min(0.42);
+        }
+
         if opacity < 0.99 {
             mat.refraction *= opacity;
             mat.frost *= opacity;
@@ -158,7 +167,7 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
             .material(mat)
             .container(container);
 
-        if p.hover > 0.01 || p.press > 0.01 {
+        if p.hover > 0.01 || p.press > 0.01 || p.liquid_knob {
             glass = glass.interactive();
         }
         if p.liquid_knob && p.progress_fill.is_none() {

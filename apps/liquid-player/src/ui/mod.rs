@@ -4,17 +4,20 @@
 //! - Mode B: QQ-Music inspired horizontal 3D CoverFlow vinyl stage with emerging spinning disc
 //! - Mode C: Playback view with floating refracting Liquid Glass control capsule & slide-over playlist drawer
 
+mod context_menu;
 pub mod hit_test;
 mod home;
 pub mod palette;
 mod player_bar;
 mod settings;
 
+pub use context_menu::{probe_media_details, MediaFileDetails};
 pub use hit_test::*;
 pub use palette::*;
 
+use context_menu::{build_context_menu, build_media_info_backdrop, build_media_info_modal};
 use home::{build_audio_vinyl_stage, build_efficiency_home, build_vinyl_coverflow};
-use player_bar::{build_playback_controls, build_playlist_drawer};
+use player_bar::{build_drawer_backdrop, build_playback_controls, build_playlist_drawer};
 use settings::{build_settings_backdrop, build_settings_modal};
 
 use crate::config::AppConfig;
@@ -56,6 +59,15 @@ pub struct UiAnimator {
     pub settings_tab_morph: Spring,
     pub settings_scroll: Spring,
     pub settings_max_scroll: f32,
+    pub ctx_menu_open: bool,
+    pub ctx_menu_item: Option<usize>,
+    pub ctx_menu_pos: [f32; 2],
+    pub ctx_menu_reveal: Spring,
+    pub info_modal_open: bool,
+    pub info_modal_reveal: Spring,
+    pub info_modal_details: Option<MediaFileDetails>,
+    pub mode_switch_rect: Option<Rect>,
+    pub settings_tab_rect: Option<Rect>,
     pub vinyl_spin_vel: Spring,   // Angular velocity (rad/s) for spring spin-up/spin-down
     pub vinyl_spin_angle: f32,    // Accumulated turntable rotation angle (rad)
     pub audio_cover_morph: Spring,// 0.0 -> 1.0 cover transition on track switch
@@ -81,6 +93,7 @@ pub struct UiAnimator {
     pub press_drag_origin: [f32; 2],
     pub dragging_switch: Option<WidgetId>,
     pub switch_drag_moved: f32,
+    pub switch_drag_vel_x: f32,
     pub dragging_seek: bool,
     pub dragging_volume: bool,
     pub dragging_glass_opacity: bool,
@@ -112,6 +125,15 @@ impl UiAnimator {
             settings_tab_morph: Spring::new(0.0, SpringConfig::BOUNCY),
             settings_scroll: Spring::new(0.0, SpringConfig::FLUID),
             settings_max_scroll: 0.0,
+            ctx_menu_open: false,
+            ctx_menu_item: None,
+            ctx_menu_pos: [0.0, 0.0],
+            ctx_menu_reveal: Spring::new(0.0, SpringConfig::EMERGE),
+            info_modal_open: false,
+            info_modal_reveal: Spring::new(0.0, SpringConfig::EMERGE),
+            info_modal_details: None,
+            mode_switch_rect: None,
+            settings_tab_rect: None,
             vinyl_spin_vel: Spring::new(0.0, SpringConfig { stiffness: 26.0, damping: 9.5 }),
             vinyl_spin_angle: 0.0,
             audio_cover_morph: Spring::new(1.0, SpringConfig::FLUID),
@@ -137,6 +159,7 @@ impl UiAnimator {
             press_drag_origin: [0.0, 0.0],
             dragging_switch: None,
             switch_drag_moved: 0.0,
+            switch_drag_vel_x: 0.0,
             dragging_seek: false,
             dragging_volume: false,
             dragging_glass_opacity: false,
@@ -176,6 +199,126 @@ impl UiAnimator {
         self.settings_open = open;
         self.settings_reveal.set_target(if open { 1.0 } else { 0.0 });
         self.settings_reveal.impulse(if open { 2.0 } else { -1.6 });
+        if open {
+            self.drawer_open = false;
+            self.drawer_reveal.set_target(0.0);
+            self.close_context_menu();
+            self.close_media_info();
+        }
+    }
+
+    pub fn open_context_menu(&mut self, item_idx: usize, pos: [f32; 2]) {
+        self.ctx_menu_open = true;
+        self.ctx_menu_item = Some(item_idx);
+        self.ctx_menu_pos = pos;
+        self.ctx_menu_reveal.set_target(1.0);
+        self.ctx_menu_reveal.impulse(2.2);
+    }
+
+    pub fn close_context_menu(&mut self) {
+        if self.ctx_menu_open {
+            self.ctx_menu_open = false;
+            self.ctx_menu_reveal.set_target(0.0);
+            self.ctx_menu_reveal.impulse(-1.4);
+        }
+    }
+
+    pub fn open_media_info(&mut self, details: MediaFileDetails) {
+        self.info_modal_details = Some(details);
+        self.info_modal_open = true;
+        self.info_modal_reveal.set_target(1.0);
+        self.info_modal_reveal.impulse(2.0);
+        self.drawer_open = false;
+        self.drawer_reveal.set_target(0.0);
+        self.settings_open = false;
+        self.settings_reveal.set_target(0.0);
+        self.close_context_menu();
+    }
+
+    pub fn close_media_info(&mut self) {
+        if self.info_modal_open {
+            self.info_modal_open = false;
+            self.info_modal_reveal.set_target(0.0);
+            self.info_modal_reveal.impulse(-1.6);
+        }
+    }
+
+    pub fn set_switch_drag(&mut self, id: WidgetId, ratio: f32) {
+        let clamped = ratio.clamp(0.0, 1.0);
+        let prev = self.get_switch_current(id);
+        let delta = clamped - prev;
+        self.switch_drag_vel_x = (self.switch_drag_vel_x * 0.45 + delta * 18.0).clamp(-1.0, 1.0);
+        match id {
+            WidgetId::TopThemeToggle => {
+                self.theme_morph.value = clamped;
+                self.theme_morph.target = clamped;
+                self.theme_morph.velocity = delta * 12.0;
+            }
+            WidgetId::TopSchemeToggle => {
+                self.scheme_morph.value = clamped;
+                self.scheme_morph.target = clamped;
+                self.scheme_morph.velocity = delta * 12.0;
+            }
+            WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl => {
+                self.mode_switch.value = clamped;
+                self.mode_switch.target = clamped;
+                self.mode_switch.velocity = delta * 12.0;
+            }
+            WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout => {
+                self.settings_tab_morph.value = clamped;
+                self.settings_tab_morph.target = clamped;
+                self.settings_tab_morph.velocity = delta * 12.0;
+            }
+            _ => {
+                let sp = self
+                    .switch_springs
+                    .entry(id)
+                    .or_insert_with(|| Spring::new(clamped, SpringConfig::BOUNCY));
+                sp.value = clamped;
+                sp.target = clamped;
+                sp.velocity = delta * 12.0;
+            }
+        }
+    }
+
+    pub fn get_switch_current(&self, id: WidgetId) -> f32 {
+        match id {
+            WidgetId::TopThemeToggle => self.theme_morph.value,
+            WidgetId::TopSchemeToggle => self.scheme_morph.value,
+            WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl => self.mode_switch.value,
+            WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout => self.settings_tab_morph.value,
+            _ => self.switch_springs.get(&id).map(|s| s.value).unwrap_or(0.0),
+        }
+    }
+
+    pub fn snap_switch_target(&mut self, id: WidgetId, target: f32) {
+        let dir = (target - self.get_switch_current(id)).signum();
+        match id {
+            WidgetId::TopThemeToggle => {
+                self.theme_morph.set_target(target);
+                self.theme_morph.impulse(dir * 2.0);
+            }
+            WidgetId::TopSchemeToggle => {
+                self.scheme_morph.set_target(target);
+                self.scheme_morph.impulse(dir * 2.0);
+            }
+            WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl => {
+                self.mode_switch.set_target(target);
+                self.mode_switch.impulse(dir * 1.8);
+            }
+            WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout => {
+                self.settings_tab_morph.set_target(target);
+                self.settings_tab_morph.impulse(dir * 1.8);
+            }
+            _ => {
+                let sp = self
+                    .switch_springs
+                    .entry(id)
+                    .or_insert_with(|| Spring::new(target, SpringConfig::BOUNCY));
+                sp.set_target(target);
+                sp.impulse(dir * 2.2);
+            }
+        }
     }
 
     pub fn set_settings_tab(&mut self, tab: usize) {
@@ -293,6 +436,18 @@ impl UiAnimator {
         }
         if !self.settings_scroll.is_settled(1e-2) {
             self.settings_scroll.step(dt);
+            animating = true;
+        }
+        if !self.ctx_menu_reveal.is_settled(1e-3) {
+            self.ctx_menu_reveal.step(dt);
+            animating = true;
+        }
+        if !self.info_modal_reveal.is_settled(1e-3) {
+            self.info_modal_reveal.step(dt);
+            animating = true;
+        }
+        self.switch_drag_vel_x *= (1.0 - dt * 12.0).max(0.0);
+        if self.switch_drag_vel_x.abs() > 0.01 {
             animating = true;
         }
         if !self.vinyl_spin_vel.is_settled(1e-3) {
@@ -489,6 +644,9 @@ impl UiAnimator {
             .switch_springs
             .entry(id)
             .or_insert_with(|| Spring::new(target, SpringConfig::BOUNCY));
+        if self.dragging_switch == Some(id) {
+            return sp.value;
+        }
         if (sp.target - target).abs() > 1e-4 {
             let dir = (target - sp.value).signum();
             sp.set_target(target);
@@ -652,7 +810,10 @@ pub fn build_ui_frame(
     }
 
     let settings_t = anim.settings_reveal.value.clamp(0.0, 1.15);
-    let bg_ui_fade = (1.0 - settings_t * 1.8).clamp(0.0, 1.0);
+    let drawer_t = anim.drawer_reveal.value.clamp(0.0, 1.12);
+    let info_modal_t = anim.info_modal_reveal.value.clamp(0.0, 1.15);
+    let secondary_t = settings_t.max(drawer_t).max(info_modal_t);
+    let bg_ui_fade = (1.0 - secondary_t * 1.8).clamp(0.0, 1.0);
 
     // =========================================================================
     // 2. PLAYBACK BOTTOM FLOATING LIQUID GLASS CAPSULE
@@ -667,25 +828,6 @@ pub fn build_ui_frame(
             is_audio_only,
             anim,
             playback,
-            &mut panels,
-            &mut labels,
-            &mut hits,
-        );
-    }
-
-    // =========================================================================
-    // 3. SLIDE-OVER LIQUID GLASS PLAYLIST DRAWER
-    // =========================================================================
-    let drawer_t = anim.drawer_reveal.value.clamp(0.0, 1.12);
-    if drawer_t > 0.01 && bg_ui_fade > 0.01 {
-        build_playlist_drawer(
-            win_w,
-            win_h,
-            s,
-            drawer_t * bg_ui_fade,
-            anim,
-            items,
-            active_play_idx,
             &mut panels,
             &mut labels,
             &mut hits,
@@ -866,21 +1008,37 @@ pub fn build_ui_frame(
                 sw_w,
                 sw_h,
             );
+            anim.mode_switch_rect = Some(sw_rect);
             let mut track = GlassPanel::capsule(sw_rect, 18.0 * s);
             track.layer = UiLayer::Overlay;
             track.shadow = 0.25;
             track.tint_rgba = pal.switch_track;
             panels.push(track);
 
-            // Sliding liquid indicator droplet driven by `mode_switch` RK4 spring
+            // Sliding liquid indicator droplet driven by `mode_switch` RK4 spring (draggable!)
             let half_w = (sw_w - 6.0 * s) * 0.5;
             let slide_t = anim.mode_switch.value;
+            let mode_dragging = matches!(
+                anim.dragging_switch,
+                Some(WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl)
+            );
+            let mode_hv = anim.hover_val(WidgetId::TopModeEfficiency).max(anim.hover_val(WidgetId::TopModeVinyl));
+            let mode_pv = anim.press_val(WidgetId::TopModeEfficiency).max(anim.press_val(WidgetId::TopModeVinyl));
+            let mode_fv = anim.flash_val(WidgetId::TopModeEfficiency).max(anim.flash_val(WidgetId::TopModeVinyl));
             let pill_x = sw_rect.x + 3.0 * s + half_w * slide_t;
             let active_pill_rect = Rect::new(pill_x, sw_rect.y + 3.0 * s, half_w, sw_h - 6.0 * s);
             let mut active_pill = GlassPanel::capsule(active_pill_rect, 15.0 * s);
             active_pill.layer = UiLayer::Overlay;
             active_pill.ior_strength = 1.25;
-            active_pill.glow = pal.accent_glow;
+            active_pill.hover = if mode_dragging { 1.0 } else { mode_hv };
+            active_pill.press = if mode_dragging { 1.0 } else { mode_pv };
+            active_pill.liquid_knob = mode_dragging || mode_pv > 0.08;
+            active_pill.vel_x = if mode_dragging {
+                anim.switch_drag_vel_x
+            } else {
+                (anim.mode_switch.velocity * 0.14).clamp(-1.0, 1.0)
+            };
+            active_pill.glow = pal.accent_glow + mode_fv * 0.85 + if mode_dragging { 0.55 } else { 0.0 };
             active_pill.shadow = 0.45;
             active_pill.tint_rgba = pal.accent_pill;
             panels.push(active_pill);
@@ -999,6 +1157,8 @@ pub fn build_ui_frame(
         panels.push(theme_track);
 
         let th_slide = anim.theme_morph.value.clamp(0.0, 1.0);
+        let th_dragging = anim.dragging_switch == Some(WidgetId::TopThemeToggle);
+        let th_fv = anim.flash_val(WidgetId::TopThemeToggle);
         let th_half = (theme_w - 4.0 * s) * 0.5;
         let th_thumb_r = Rect::new(
             theme_r.x + 2.0 * s + th_half * th_slide,
@@ -1009,13 +1169,21 @@ pub fn build_ui_frame(
         let mut th_thumb = GlassPanel::capsule(th_thumb_r, (sw_h - 4.0 * s) * 0.5);
         th_thumb.layer = UiLayer::Overlay;
         th_thumb.opacity = chrome_alpha;
+        th_thumb.hover = if th_dragging { 1.0 } else { thv };
+        th_thumb.press = if th_dragging { 1.0 } else { tpv };
+        th_thumb.liquid_knob = th_dragging || tpv > 0.08;
+        th_thumb.vel_x = if th_dragging {
+            anim.switch_drag_vel_x
+        } else {
+            (anim.theme_morph.velocity * 0.14).clamp(-1.0, 1.0)
+        };
         th_thumb.ior_strength = 1.25;
         th_thumb.shadow = 0.35;
         th_thumb.glow = if anim.theme == GlassTheme::Candy {
             0.45
         } else {
             pal.accent_glow
-        };
+        } + th_fv * 0.85 + if th_dragging { 0.55 } else { 0.0 };
         th_thumb.tint_rgba = if anim.theme == GlassTheme::Candy {
             [0.38, 0.62, 1.0, 0.42]
         } else {
@@ -1096,14 +1264,22 @@ pub fn build_ui_frame(
             knob_sz,
             knob_sz,
         );
+        let sc_dragging = anim.dragging_switch == Some(WidgetId::TopSchemeToggle);
+        let sc_fv = anim.flash_val(WidgetId::TopSchemeToggle);
         let mut scheme_knob = GlassPanel::capsule(knob_r, knob_sz * 0.5);
         scheme_knob.layer = UiLayer::Overlay;
         scheme_knob.opacity = chrome_alpha;
-        scheme_knob.hover = shv;
-        scheme_knob.press = spv;
+        scheme_knob.hover = if sc_dragging { 1.0 } else { shv };
+        scheme_knob.press = if sc_dragging { 1.0 } else { spv };
+        scheme_knob.liquid_knob = sc_dragging || spv > 0.08;
+        scheme_knob.vel_x = if sc_dragging {
+            anim.switch_drag_vel_x
+        } else {
+            (anim.scheme_morph.velocity * 0.14).clamp(-1.0, 1.0)
+        };
         scheme_knob.ior_strength = 1.25;
         scheme_knob.shadow = 0.38;
-        scheme_knob.glow = 0.14 + morph_bump * 0.25;
+        scheme_knob.glow = 0.14 + morph_bump * 0.25 + sc_fv * 0.85 + if sc_dragging { 0.55 } else { 0.0 };
         scheme_knob.tint_rgba = if anim.color_scheme == ColorScheme::Light {
             [1.0, 0.98, 0.92, 0.65]
         } else {
@@ -1123,8 +1299,28 @@ pub fn build_ui_frame(
     }
 
     // =========================================================================
-    // 5. SETTINGS BLUR BACKDROP & MODAL (covers entire window cleanly)
+    // 5. SECONDARY MENUS WITH REAL-TIME GAUSSIAN BLUR BACKDROP
+    //    (Playlist Drawer / Settings Modal / Media Details Modal)
     // =========================================================================
+    if drawer_t > 0.01 && !anim.settings_open && !anim.info_modal_open {
+        if anim.drawer_open {
+            hits.clear();
+        }
+        build_drawer_backdrop(win_w, win_h, drawer_t, anim, &mut panels, &mut hits);
+        build_playlist_drawer(
+            win_w,
+            win_h,
+            s,
+            drawer_t,
+            anim,
+            items,
+            active_play_idx,
+            &mut panels,
+            &mut labels,
+            &mut hits,
+        );
+    }
+
     if settings_t > 0.01 {
         if anim.settings_open {
             hits.clear();
@@ -1137,6 +1333,46 @@ pub fn build_ui_frame(
             settings_t,
             anim,
             cfg,
+            &mut panels,
+            &mut labels,
+            &mut hits,
+        );
+    }
+
+    if info_modal_t > 0.01 {
+        if let Some(ref details) = anim.info_modal_details {
+            if anim.info_modal_open {
+                hits.clear();
+            }
+            build_media_info_backdrop(win_w, win_h, info_modal_t, anim, &mut panels, &mut hits);
+            build_media_info_modal(
+                win_w,
+                win_h,
+                s,
+                info_modal_t,
+                anim,
+                details,
+                &mut panels,
+                &mut labels,
+                &mut hits,
+            );
+        }
+    }
+
+    let ctx_menu_t = anim.ctx_menu_reveal.value.clamp(0.0, 1.15);
+    if ctx_menu_t > 0.01 && !anim.settings_open && !anim.drawer_open && !anim.info_modal_open {
+        let is_audio = anim
+            .ctx_menu_item
+            .and_then(|i| items.get(i))
+            .map(|it| it.kind == MediaKind::Audio)
+            .unwrap_or(false);
+        build_context_menu(
+            win_w,
+            win_h,
+            s,
+            ctx_menu_t,
+            anim,
+            is_audio,
             &mut panels,
             &mut labels,
             &mut hits,

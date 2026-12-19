@@ -482,13 +482,21 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     self.update_seek_from_mouse(false);
                 } else if let Some(sw) = self.anim.dragging_switch {
                     self.anim.switch_drag_moved += moved_dist;
-                    if let Some(rect) = self.last_ui.as_ref().and_then(|u| u.hits.iter().find(|h| h.id == sw).map(|h| h.rect)) {
-                        let ratio = ((self.mouse_pos[0] - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
-                        match sw {
-                            WidgetId::TopThemeToggle => { self.anim.theme_morph.value = ratio; self.anim.theme_morph.target = ratio; }
-                            WidgetId::TopSchemeToggle => { self.anim.scheme_morph.value = ratio; self.anim.scheme_morph.target = ratio; }
-                            _ => {}
+                    let track_rect = match sw {
+                        WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl => {
+                            self.anim.mode_switch_rect
                         }
+                        WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout => {
+                            self.anim.settings_tab_rect
+                        }
+                        _ => self
+                            .last_ui
+                            .as_ref()
+                            .and_then(|u| u.hits.iter().find(|h| h.id == sw).map(|h| h.rect)),
+                    };
+                    if let Some(rect) = track_rect {
+                        let ratio = ((self.mouse_pos[0] - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+                        self.anim.set_switch_drag(sw, ratio);
                     }
                 } else if self.anim.dragging_glass_opacity {
                     self.update_glass_opacity_from_mouse();
@@ -511,6 +519,32 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
 
                 self.sync_cursor_icon();
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
+            }
+
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.wake_chrome_on_activity();
+                if self.anim.page == AppPage::Home
+                    && self.anim.home_style == HomeStyle::Efficiency
+                    && !self.anim.settings_open
+                    && !self.anim.drawer_open
+                    && !self.anim.info_modal_open
+                {
+                    match self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]) {
+                        Some(WidgetId::GridCard(idx)) if idx < self.library.items.len() => {
+                            self.anim.open_context_menu(idx, self.mouse_pos);
+                        }
+                        _ => self.anim.close_context_menu(),
+                    }
+                } else {
+                    self.anim.close_context_menu();
+                }
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
@@ -545,7 +579,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 let hit = self.hit_test_widget(self.mouse_pos[0], self.mouse_pos[1]);
                 self.anim.active_pressed = hit;
                 self.anim.press_drag_origin = self.mouse_pos;
-                if matches!(hit, Some(WidgetId::TopThemeToggle | WidgetId::TopSchemeToggle)) {
+                if hit.map(|w| w.is_draggable_switch()).unwrap_or(false) {
                     self.anim.dragging_switch = hit;
                     self.anim.switch_drag_moved = 0.0;
                 }
@@ -660,27 +694,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 let pressed = self.anim.active_pressed.take();
                 let mut was_switch_scrub = false;
                 if let Some(sw) = self.anim.dragging_switch.take() {
-                    if self.anim.switch_drag_moved > 6.0 {
+                    if self.anim.switch_drag_moved > 5.0 {
                         was_switch_scrub = true;
-                        match sw {
-                            WidgetId::TopThemeToggle => {
-                                let target_theme = if self.anim.theme_morph.value >= 0.5 { GlassTheme::Candy } else { GlassTheme::LiquidNative };
-                                self.anim.theme = target_theme;
-                                self.anim.theme_morph.set_target(if target_theme == GlassTheme::Candy { 1.0 } else { 0.0 });
-                                self.config.set_glass_theme(target_theme);
-                                self.config.save();
-                            }
-                            WidgetId::TopSchemeToggle => {
-                                let target_scheme = if self.anim.scheme_morph.value >= 0.5 { ColorScheme::Light } else { ColorScheme::Dark };
-                                if target_scheme != self.anim.color_scheme { self.apply_scheme_toggle(WidgetId::TopSchemeToggle); } else { self.anim.scheme_morph.set_target(if target_scheme == ColorScheme::Light { 1.0 } else { 0.0 }); }
-                                let _ = target_scheme;
-                                self.config.save();
-                                if let Some(ref w) = self.window {
-                                    let _ = w;
-                                }
-                            }
-                            _ => {}
-                        }
+                        self.commit_dragged_switch(sw, event_loop);
                     }
                 }
                 if !was_carousel_drag && !was_switch_scrub {
@@ -717,10 +733,13 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     }
                 };
 
+                self.anim.close_context_menu();
                 if self.anim.settings_open {
                     let next = (self.anim.settings_scroll.target - steps * 72.0)
                         .clamp(0.0, self.anim.settings_max_scroll);
                     self.anim.settings_scroll.set_target(next);
+                } else if self.anim.drawer_open || self.anim.info_modal_open {
+                    // Block scrolling behind secondary menus
                 } else if self.anim.page == AppPage::Home {
                     match self.anim.home_style {
                         HomeStyle::Efficiency => {
@@ -801,7 +820,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                                 return;
                             }
                         }
-                        if self.anim.settings_open {
+                        if self.anim.ctx_menu_open {
+                            self.anim.close_context_menu();
+                        } else if self.anim.info_modal_open {
+                            self.anim.close_media_info();
+                        } else if self.anim.settings_open {
                             self.anim.set_settings_open(false);
                         } else if self.anim.drawer_open {
                             self.anim.drawer_open = false;

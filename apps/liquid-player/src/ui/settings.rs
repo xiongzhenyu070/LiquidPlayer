@@ -98,6 +98,7 @@ pub(super) fn build_settings_modal(
     let tab_w = 176.0 * s;
     let tab_h = 32.0 * s;
     let tab_r = Rect::new(card_r.x + (cw - tab_w) * 0.5, head_y, tab_w, tab_h);
+    anim.settings_tab_rect = Some(tab_r);
     let mut tab_track = GlassPanel::capsule(tab_r, 16.0 * s);
     tab_track.layer = UiLayer::Overlay;
     tab_track.opacity = alpha;
@@ -106,6 +107,19 @@ pub(super) fn build_settings_modal(
     panels.push(tab_track);
 
     let tab_slide = anim.settings_tab_morph.value.clamp(0.0, 1.0);
+    let tab_dragging = matches!(
+        anim.dragging_switch,
+        Some(WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout)
+    );
+    let tab_hv = anim
+        .hover_val(WidgetId::SettingsTabGeneral)
+        .max(anim.hover_val(WidgetId::SettingsTabAbout));
+    let tab_pv = anim
+        .press_val(WidgetId::SettingsTabGeneral)
+        .max(anim.press_val(WidgetId::SettingsTabAbout));
+    let tab_fv = anim
+        .flash_val(WidgetId::SettingsTabGeneral)
+        .max(anim.flash_val(WidgetId::SettingsTabAbout));
     let tab_half = (tab_w - 4.0 * s) * 0.5;
     let mut tab_pill = GlassPanel::capsule(
         Rect::new(tab_r.x + 2.0 * s + tab_half * tab_slide, tab_r.y + 2.0 * s, tab_half, tab_h - 4.0 * s),
@@ -113,9 +127,17 @@ pub(super) fn build_settings_modal(
     );
     tab_pill.layer = UiLayer::Overlay;
     tab_pill.opacity = alpha;
+    tab_pill.hover = if tab_dragging { 1.0 } else { tab_hv };
+    tab_pill.press = if tab_dragging { 1.0 } else { tab_pv };
+    tab_pill.liquid_knob = tab_dragging || tab_pv > 0.08;
+    tab_pill.vel_x = if tab_dragging {
+        anim.switch_drag_vel_x
+    } else {
+        (anim.settings_tab_morph.velocity * 0.14).clamp(-1.0, 1.0)
+    };
     tab_pill.ior_strength = 1.22;
     tab_pill.shadow = 0.35;
-    tab_pill.glow = pal.accent_glow;
+    tab_pill.glow = pal.accent_glow + tab_fv * 0.85 + if tab_dragging { 0.55 } else { 0.0 };
     tab_pill.tint_rgba = pal.accent_pill;
     panels.push(tab_pill);
 
@@ -250,6 +272,9 @@ pub(super) fn build_settings_modal(
             panels.push(trk);
 
             let half = (rect.w - 4.0 * s) * 0.5;
+            let sw_dragging = anim.dragging_switch == Some(wid);
+            let sw_hv = anim.hover_val(wid);
+            let sw_pv = anim.press_val(wid);
             let sw_t = anim.switch_val(wid, if is_right { 1.0 } else { 0.0 }).clamp(-0.08, 1.08);
             let sw_v = anim.switch_vel(wid);
             let jv = anim.jelly_vel(wid);
@@ -261,10 +286,15 @@ pub(super) fn build_settings_modal(
             );
             th.layer = UiLayer::Overlay;
             th.opacity = alpha;
-            th.ior_strength = 1.22;
+            th.hover = if sw_dragging { 1.0 } else { sw_hv };
+            th.press = if sw_dragging { 1.0 } else { sw_pv };
+            th.liquid_knob = sw_dragging || sw_pv > 0.08;
+            th.ior_strength = 1.24;
             th.shadow = 0.30;
-            th.glow = (if is_right { pal.accent_glow } else { 0.06 }) + fv * 0.85;
-            th.vel_x = (jv[0] + sw_v * 0.9).clamp(-1.0, 1.0);
+            th.glow = (if is_right { pal.accent_glow } else { 0.06 })
+                + fv * 0.90
+                + if sw_dragging { 0.55 } else { 0.0 };
+            th.vel_x = (jv[0] + sw_v * 0.9 + if sw_dragging { anim.switch_drag_vel_x } else { 0.0 }).clamp(-1.0, 1.0);
             th.vel_y = (jv[1] - sw_v.abs() * 0.45).clamp(-1.0, 1.0);
             th.tint_rgba = pal.accent_pill;
             panels.push(th);

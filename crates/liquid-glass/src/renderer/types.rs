@@ -272,6 +272,7 @@ pub struct FrameScene<'a> {
     pub color_scheme: ColorScheme,
     pub glass_clarity: f32,
     pub glass_opacity: f32,
+    pub backdrop_blur_strength: f32,
     pub capture_sweep_old: bool,
     pub sweep: Option<SweepFrame>,
     pub content_clip_y: u32,

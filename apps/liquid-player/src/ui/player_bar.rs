@@ -321,6 +321,35 @@ pub(super) fn build_playback_controls(
     }
 }
 
+pub(super) fn build_drawer_backdrop(
+    win_w: f32,
+    win_h: f32,
+    drawer_t: f32,
+    anim: &UiAnimator,
+    panels: &mut Vec<GlassPanel>,
+    hits: &mut Vec<HitRegion>,
+) {
+    let alpha = drawer_t.clamp(0.0, 1.0);
+    let pal = theme_palette(anim.theme, anim.color_scheme);
+    let full_rect = Rect::new(0.0, 0.0, win_w, win_h);
+    let mut backdrop = GlassPanel::capsule(full_rect, 0.0);
+    backdrop.layer = UiLayer::Overlay;
+    backdrop.opacity = alpha * 0.94;
+    backdrop.ior_strength = 0.0;
+    backdrop.blur_mix = 0.94;
+    backdrop.shadow = 0.0;
+    backdrop.tint_rgba = if pal.is_light {
+        [0.92, 0.94, 0.98, 0.36]
+    } else {
+        [0.02, 0.03, 0.06, 0.52]
+    };
+    panels.push(backdrop);
+    hits.push(HitRegion {
+        id: WidgetId::DrawerBackdrop,
+        rect: full_rect,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_playlist_drawer(
     win_w: f32,

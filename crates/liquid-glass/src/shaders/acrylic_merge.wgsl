@@ -40,9 +40,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let glass_op = clamp(u_bridge.y, 0.0, 1.0);
     // Measure how much the lens optically deviated from the underlying virtual acrylic
     // (high at refracted bevels, chromatic dispersion, speculars & dark inner crease; ~0 in flat center)
-    let optical_delta = clamp(length(glass_col_lin - c_lin.rgb) * 5.2, 0.0, 1.0);
+    let optical_delta = clamp(length(glass_col_lin - c_lin.rgb) * 3.2, 0.0, 1.0);
     let interior_strength = pow(glass_op, 1.45) * 0.52;
-    let bevel_presence = smoothstep(0.04, 0.38, optical_delta) * 0.94;
+    let bevel_presence = smoothstep(0.05, 0.42, optical_delta) * 0.78;
     let empty_strength = max(interior_strength, bevel_presence);
 
     let content_presence = smoothstep(0.18, 0.68, s.a);

@@ -52,9 +52,12 @@ pub struct LiquidRenderer {
     blur_bgl: BindGroupLayout,
     downsample_pipeline: RenderPipeline,
     passthrough_pipeline: RenderPipeline,
+    backdrop_blur_pipeline: RenderPipeline,
     down_steps: Vec<BlurStepBind>,
     passthrough_bg: BindGroup,
     passthrough_dummy_buf: Buffer,
+    backdrop_blur_buf: Buffer,
+    backdrop_blur_bg: BindGroup,
 
     // Pass 3: Instanced Liquid Glass
     glass_bgl: BindGroupLayout,
@@ -267,6 +270,15 @@ impl LiquidRenderer {
             target_format,
             None,
         );
+        let backdrop_blur_pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &blur_pl,
+            &blur_shader,
+            "vs_fullscreen",
+            "fs_backdrop_blur",
+            target_format,
+            None,
+        );
 
         let passthrough_dummy_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("passthrough_dummy_buf"),
@@ -276,6 +288,30 @@ impl LiquidRenderer {
                 _pad: 0.0,
             }),
             usage: BufferUsages::UNIFORM,
+        });
+        let backdrop_blur_buf = device.create_buffer(&BufferDescriptor {
+            label: Some("backdrop_blur_buf"),
+            size: size_of::<BlurUniforms>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let backdrop_blur_bg = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("backdrop_blur_bg"),
+            layout: &blur_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&ctx.targets.scene_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&linear_sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: backdrop_blur_buf.as_entire_binding(),
+                },
+            ],
         });
 
         let (down_steps, passthrough_bg) = Self::build_blur_chain(
@@ -669,9 +705,12 @@ impl LiquidRenderer {
             blur_bgl,
             downsample_pipeline,
             passthrough_pipeline,
+            backdrop_blur_pipeline,
             down_steps,
             passthrough_bg,
             passthrough_dummy_buf,
+            backdrop_blur_buf,
+            backdrop_blur_bg,
             glass_bgl,
             glass_pipeline,
             ui_overlay_pipeline,
@@ -752,6 +791,24 @@ impl LiquidRenderer {
             &self.passthrough_dummy_buf,
             ctx,
         );
+        self.backdrop_blur_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("backdrop_blur_bg"),
+            layout: &self.blur_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&ctx.targets.scene_view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: self.backdrop_blur_buf.as_entire_binding(),
+                },
+            ],
+        });
         self.down_steps = down_steps;
         self.passthrough_bg = passthrough_bg;
         self.glass_bg = Self::build_glass_bg(
@@ -1252,6 +1309,82 @@ impl LiquidRenderer {
                         &self.text_atlas,
                         &self.glyphon_viewport,
                         &mut rpass,
+                    );
+                }
+
+                // Real-time Gaussian blur on everything beneath secondary menus (Settings / Playlist Drawer / Media Details)
+                if scene.backdrop_blur_strength > 0.01 {
+                    let blur_u = BlurUniforms {
+                        texel_size: [1.0 / sw_w.max(1) as f32, 1.0 / sw_h.max(1) as f32],
+                        offset: scene.backdrop_blur_strength.clamp(0.0, 1.0),
+                        _pad: light_mode,
+                    };
+                    ctx.queue.write_buffer(
+                        &self.backdrop_blur_buf,
+                        0,
+                        bytemuck::bytes_of(&blur_u),
+                    );
+                    for (idx, step) in self.down_steps.iter().enumerate() {
+                        let target_view = &ctx.targets.scene_mip_views[idx + 1].0;
+                        let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                            label: Some("pass1d_backdrop_mip_downsample"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view: target_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: LoadOp::Clear(Color::TRANSPARENT),
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rpass.set_pipeline(&self.downsample_pipeline);
+                        rpass.set_bind_group(0, &step.bind_group, &[]);
+                        rpass.draw(0..3, 0..1);
+                    }
+                    {
+                        let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                            label: Some("pass1d_secondary_backdrop_blur"),
+                            color_attachments: &[Some(RenderPassColorAttachment {
+                                view: &ctx.targets.content_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: LoadOp::Clear(Color::TRANSPARENT),
+                                    store: StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        rpass.set_pipeline(&self.backdrop_blur_pipeline);
+                        rpass.set_bind_group(0, &self.backdrop_blur_bg, &[]);
+                        rpass.draw(0..3, 0..1);
+                    }
+                    encoder.copy_texture_to_texture(
+                        TexelCopyTextureInfo {
+                            texture: &ctx.targets.content_tex,
+                            mip_level: 0,
+                            origin: Origin3d::ZERO,
+                            aspect: TextureAspect::All,
+                        },
+                        TexelCopyTextureInfo {
+                            texture: &ctx.targets.scene_tex,
+                            mip_level: 0,
+                            origin: Origin3d::ZERO,
+                            aspect: TextureAspect::All,
+                        },
+                        Extent3d {
+                            width: sw_w,
+                            height: sw_h,
+                            depth_or_array_layers: 1,
+                        },
                     );
                 }
 

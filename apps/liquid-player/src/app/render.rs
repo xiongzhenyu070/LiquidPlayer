@@ -581,6 +581,13 @@ impl LiquidPlayerApp {
                     color_scheme: self.anim.color_scheme,
                     glass_clarity: self.config.glass_clarity(),
                     glass_opacity: self.config.glass_opacity.clamp(0.0, 1.0),
+                    backdrop_blur_strength: self
+                        .anim
+                        .settings_reveal
+                        .value
+                        .max(self.anim.drawer_reveal.value)
+                        .max(self.anim.info_modal_reveal.value)
+                        .clamp(0.0, 1.0),
                     capture_sweep_old,
                     sweep: active_sweep,
                     content_clip_y: built.content_clip_y,
@@ -626,6 +633,7 @@ impl LiquidPlayerApp {
                             .unwrap_or(false));
                 let keep_animating = spring_active
                     || preview_fading
+                    || self.anim.dragging_switch.is_some()
                     || self.sweep_anim.is_some()
                     || self.anim.vinyl_spin_vel.value.abs() > 0.01
                     || !self.anim.vinyl_spin_vel.is_settled(1e-3);

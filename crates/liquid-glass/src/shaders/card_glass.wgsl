@@ -48,7 +48,7 @@ fn vs_card_glass(@builtin(vertex_index) vid: u32, inst: GlassPanel) -> VsOut {
     );
     let q = quad[vid];
     let dpi = max(u_glob.dpi_scale, 1.0);
-    let margin = 24.0 * dpi;
+    let margin = 36.0 * dpi;
     let hover = inst.interaction.x;
     let press = inst.interaction.y;
     let scale = 1.0 + hover * 0.016 - press * 0.022;
@@ -99,12 +99,16 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let d = sd_round_box(local_p, half_sz, radius);
     let box_mask = 1.0 - smoothstep(-0.75, 0.75, d);
 
-    // Floating elevation shadow beneath the crystal glass card
-    let d_shadow = sd_round_box(local_p - vec2<f32>(0.0, (5.5 + hover * 5.0) * dpi), half_sz, radius);
-    let shadow_blur = (14.0 + hover * 7.0) * dpi;
-    let shadow_a = exp(-max(d_shadow, 0.0) / max(shadow_blur, 1.0))
+    // Smooth Gaussian elevation shadow with quad-boundary fade (no square clipping edge)
+    let d_shadow = sd_round_box(local_p - vec2<f32>(0.0, (5.0 + hover * 4.5) * dpi), half_sz, radius);
+    let shadow_sigma = (12.0 + hover * 5.0) * dpi;
+    let st = max(d_shadow, 0.0) / max(shadow_sigma, 1.0);
+    let margin_px = 36.0 * dpi;
+    let quad_fade = 1.0 - smoothstep(margin_px * 0.52, margin_px * 0.94, max(d, 0.0));
+    let shadow_a = exp(-st * st * 2.4)
+        * quad_fade
         * (1.0 - box_mask)
-        * select(0.24 + hover * 0.14, 0.11 + hover * 0.08, is_light);
+        * select(0.22 + hover * 0.12, 0.10 + hover * 0.07, is_light);
 
     if (box_mask <= 0.001) {
         let sa = shadow_a * opacity;

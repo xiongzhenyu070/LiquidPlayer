@@ -2,6 +2,11 @@
 
 > 按时间倒序追加，最新记录放最上面。每条控制在 3–5 行内。
 
+## 2026-12-19 | Antigravity | `ai/antigravity/v0.2-polish`
+- **改动**：① 柔化 `acrylic_prepare`/`acrylic_merge` 虚拟光场并把 `card_glass` 卡片阴影改为带边界衰减的高斯阴影（消除方框裁边）；② 二级菜单（播放列表/设置/媒体详情）统一接入 `pass1d_secondary_backdrop_blur` 实时高斯模糊遮罩；③ 所有开关支持点击弹跳与拖拽切换，拖拽/按压增强 `liquid-rust` 折射与高光；④ 效率视图新增右键液态玻璃菜单（资源管理器定位 + `ffprobe` 媒体详细信息弹窗）。
+- **验证**：`cargo check --workspace` 零错误零警告，`cargo test --workspace` 全绿（14 passed, 0 failed）。
+- **下一步**：实机验收 `--release` 效果，确认后合入 `main`。
+
 ## 2026-12-18 | Gemini | `ai/gemini-web/v0.2-display-acrylic`
 - **改动**：① `context.rs` 为 DX12 启用 DirectComposition（`DxgiFromVisual.with_env()`），打通 Win11 原生 DWM Acrylic 透明通道；② `present_mode` 优先 `Mailbox` + `desired_maximum_frame_latency = 1` + 动态读取 `monitor_hz`，解除帧率上限；③ `physics.rs` 升级为闭式解析阻尼弹簧（含 Apple `from_apple(duration, bounce)` 与 `launch_to` 启动弹簧）。
 - **验证**：`cargo test --workspace` 全绿（14 passed, 0 failed，含 60/144/240/360Hz 帧率无关性与启动弹簧测试）；实机 `--smoke-test-ms 1500` 确认 `backend=DirectX 12, present_mode=Mailbox, alpha_mode=PreMultiplied, transparent_active=true, monitor_hz=Some(120.0)`。

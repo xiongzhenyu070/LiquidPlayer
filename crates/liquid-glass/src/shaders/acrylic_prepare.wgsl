@@ -38,35 +38,35 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let wave1 = sin(uv.x * 11.0 + uv.y * 5.0 + t) * 0.5 + 0.5;
     let wave2 = cos(uv.x * 7.0 - uv.y * 13.0 - t * 0.8) * 0.5 + 0.5;
     let micro_band = sin((uv.x * 38.0 + uv.y * 22.0) + wave1 * 1.4) * 0.5 + 0.5;
-    let grain = (hash12(in.pos.xy * 0.5) - 0.5) * 0.045;
+    let grain = (hash12(in.pos.xy * 0.5) - 0.5) * 0.018;
 
-    let orb_a = exp(-dot(uv - vec2<f32>(0.24, 0.16), uv - vec2<f32>(0.24, 0.16)) * 5.5);
-    let orb_b = exp(-dot(uv - vec2<f32>(0.76, 0.22), uv - vec2<f32>(0.76, 0.22)) * 5.0);
-    let orb_c = exp(-dot(uv - vec2<f32>(0.50, 0.78), uv - vec2<f32>(0.50, 0.78)) * 4.2);
+    let orb_a = exp(-dot(uv - vec2<f32>(0.24, 0.16), uv - vec2<f32>(0.24, 0.16)) * 4.2);
+    let orb_b = exp(-dot(uv - vec2<f32>(0.76, 0.22), uv - vec2<f32>(0.76, 0.22)) * 3.8);
+    let orb_c = exp(-dot(uv - vec2<f32>(0.50, 0.78), uv - vec2<f32>(0.50, 0.78)) * 3.4);
 
     var virtual_acrylic: vec3<f32>;
     if (is_light) {
-        let base = vec3<f32>(0.82, 0.85, 0.90);
-        let sky = vec3<f32>(0.68, 0.84, 0.99);
-        let pearl = vec3<f32>(0.97, 0.96, 1.00);
-        let lilac = vec3<f32>(0.86, 0.76, 0.98);
-        let warm = vec3<f32>(0.98, 0.89, 0.84);
+        let base = vec3<f32>(0.85, 0.87, 0.91);
+        let sky = vec3<f32>(0.78, 0.86, 0.95);
+        let pearl = vec3<f32>(0.93, 0.93, 0.96);
+        let lilac = vec3<f32>(0.87, 0.83, 0.94);
+        let warm = vec3<f32>(0.94, 0.89, 0.87);
         virtual_acrylic = base
-            + (sky - base) * (orb_a * 0.55 + wave1 * 0.16)
-            + (lilac - base) * (orb_b * 0.50 + wave2 * 0.14)
-            + (warm - base) * (orb_c * 0.35)
-            + (pearl - base) * (micro_band * 0.22)
+            + (sky - base) * (orb_a * 0.24 + wave1 * 0.06)
+            + (lilac - base) * (orb_b * 0.22 + wave2 * 0.05)
+            + (warm - base) * (orb_c * 0.16)
+            + (pearl - base) * (micro_band * 0.08)
             + vec3<f32>(grain);
     } else {
-        let base = vec3<f32>(0.11, 0.13, 0.17);
-        let cobalt = vec3<f32>(0.18, 0.34, 0.56);
-        let violet = vec3<f32>(0.30, 0.20, 0.48);
-        let cyan = vec3<f32>(0.14, 0.38, 0.48);
+        let base = vec3<f32>(0.12, 0.135, 0.165);
+        let cobalt = vec3<f32>(0.16, 0.24, 0.36);
+        let violet = vec3<f32>(0.23, 0.18, 0.33);
+        let cyan = vec3<f32>(0.14, 0.26, 0.32);
         virtual_acrylic = base
-            + (cobalt - base) * (orb_a * 0.65 + wave1 * 0.22)
-            + (violet - base) * (orb_b * 0.60 + wave2 * 0.18)
-            + (cyan - base) * (orb_c * 0.45 + micro_band * 0.16)
-            + vec3<f32>(grain * 0.7);
+            + (cobalt - base) * (orb_a * 0.28 + wave1 * 0.08)
+            + (violet - base) * (orb_b * 0.25 + wave2 * 0.07)
+            + (cyan - base) * (orb_c * 0.18 + micro_band * 0.06)
+            + vec3<f32>(grain * 0.6);
     }
 
     let flat_rgb = clamp(s.rgb + clamp(virtual_acrylic, vec3<f32>(0.0), vec3<f32>(1.0)) * (1.0 - s.a), vec3<f32>(0.0), vec3<f32>(1.0));

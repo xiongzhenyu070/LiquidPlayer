@@ -1,5 +1,5 @@
 use super::{LiquidPlayerApp, SPEED_PRESETS};
-use crate::ui::{AppPage, HomeStyle, WidgetId};
+use crate::ui::{probe_media_details, AppPage, HomeStyle, WidgetId};
 use liquid_glass::hit_test_resize_border;
 use mpv_bridge::MpvAvOptions;
 use winit::event_loop::ActiveEventLoop;
@@ -199,7 +199,60 @@ impl LiquidPlayerApp {
                 self.anim
                     .drawer_reveal
                     .set_target(if self.anim.drawer_open { 1.0 } else { 0.0 });
+                self.anim
+                    .drawer_reveal
+                    .impulse(if self.anim.drawer_open { 1.8 } else { -1.4 });
+                if self.anim.drawer_open {
+                    self.anim.set_settings_open(false);
+                    self.anim.close_context_menu();
+                    self.anim.close_media_info();
+                }
             }
+            WidgetId::DrawerBackdrop => {
+                self.anim.drawer_open = false;
+                self.anim.drawer_reveal.set_target(0.0);
+                self.anim.drawer_reveal.impulse(-1.4);
+            }
+            WidgetId::ContextMenuBackdrop => {
+                self.anim.close_context_menu();
+            }
+            WidgetId::ContextMenuRevealExplorer => {
+                if let Some(idx) = self.anim.ctx_menu_item {
+                    if let Some(item) = self.library.items.get(idx) {
+                        let path = item.path.clone();
+                        #[cfg(target_os = "windows")]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            let raw = format!("/select,\"{}\"", path.display());
+                            let _ = std::process::Command::new("explorer.exe")
+                                .raw_arg(raw)
+                                .spawn();
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            if let Some(parent) = path.parent() {
+                                let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
+                            }
+                        }
+                        self.anim.show_toast("已在文件资源管理器中定位");
+                    }
+                }
+                self.anim.close_context_menu();
+            }
+            WidgetId::ContextMenuShowDetails => {
+                if let Some(idx) = self.anim.ctx_menu_item {
+                    if let Some(item) = self.library.items.get(idx).cloned() {
+                        let details = probe_media_details(&item);
+                        self.anim.open_media_info(details);
+                    }
+                } else {
+                    self.anim.close_context_menu();
+                }
+            }
+            WidgetId::MediaInfoBackdrop | WidgetId::MediaInfoClose => {
+                self.anim.close_media_info();
+            }
+            WidgetId::MediaInfoCardBody => {}
             WidgetId::WinMinimize => {
                 if let Some(ref w) = self.window {
                     w.set_minimized(true);
@@ -287,6 +340,54 @@ impl LiquidPlayerApp {
         }
     }
 
+
+    pub(super) fn commit_dragged_switch(&mut self, sw: WidgetId, event_loop: &ActiveEventLoop) {
+        let val = self.anim.get_switch_current(sw);
+        let want_right = val >= 0.5;
+        let current_right = match sw {
+            WidgetId::TopThemeToggle | WidgetId::SetToggleTheme => {
+                self.anim.theme == liquid_glass::GlassTheme::Candy
+            }
+            WidgetId::TopSchemeToggle | WidgetId::SetToggleScheme => {
+                self.anim.color_scheme == liquid_glass::ColorScheme::Light
+            }
+            WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl => {
+                self.anim.home_style == HomeStyle::VinylFlow
+            }
+            WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout => self.anim.settings_tab == 1,
+            WidgetId::SetToggleWave => self.config.wave_transition,
+            WidgetId::SetTogglePreview => self.config.preview_enabled,
+            WidgetId::SetToggleResume => self.config.resume_playback,
+            WidgetId::SetToggleRememberVol => self.config.remember_volume,
+            WidgetId::SetToggleDefaultHome => self.config.default_home_style == "vinyl",
+            WidgetId::SetTogglePassthrough => self.config.audio_passthrough,
+            WidgetId::SetToggleExclusive => self.config.audio_exclusive,
+            WidgetId::SetToggleHdrPeak => self.config.hdr_compute_peak,
+            WidgetId::SetToggleHdrOutput => self.config.hdr_output,
+            _ => return,
+        };
+
+        if want_right != current_right {
+            match sw {
+                WidgetId::TopModeEfficiency | WidgetId::TopModeVinyl => {
+                    self.anim.set_home_style(if want_right {
+                        HomeStyle::VinylFlow
+                    } else {
+                        HomeStyle::Efficiency
+                    });
+                }
+                WidgetId::SettingsTabGeneral | WidgetId::SettingsTabAbout => {
+                    self.anim.set_settings_tab(if want_right { 1 } else { 0 });
+                }
+                _ => {
+                    self.handle_widget_click(sw, event_loop);
+                }
+            }
+        } else {
+            self.anim
+                .snap_switch_target(sw, if current_right { 1.0 } else { 0.0 });
+        }
+    }
 
     pub(super) fn update_seek_from_mouse(&mut self, commit: bool) {
         let Some(r) = self.seek_bar_rect else {
