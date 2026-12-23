@@ -212,6 +212,13 @@ pub struct LiquidPlayerApp {
     pending_ring_resize: Option<Instant>,
     pending_zero_copy_ring: Option<([wgpu::Texture; 3], (u32, u32))>,
     has_active_zero_copy_frame: bool,
+    /// A live video frame is bound for the current page/preview.
+    /// Cleared on every return-Home / stop-preview / new play so Home
+    /// never composites the previous video as an acrylic ghost.
+    has_live_video: bool,
+    demo_home_cycles: u32,
+    demo_cycles_done: u32,
+    demo_next_at: Option<Instant>,
     last_video_dims: (u32, u32),
     live_video_colors: Option<([f32; 3], [f32; 3])>,
     rendered_frames: u64,
@@ -336,6 +343,13 @@ impl LiquidPlayerApp {
             pending_ring_resize: None,
             pending_zero_copy_ring: None,
             has_active_zero_copy_frame: false,
+            has_live_video: false,
+            demo_home_cycles: std::env::var("LIQUID_DEMO_HOME_CYCLES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            demo_cycles_done: 0,
+            demo_next_at: None,
             last_video_dims: (0, 0),
             live_video_colors: None,
             rendered_frames: 0,
@@ -1136,6 +1150,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         }
         let need_tick = self.renderer_loading
             || !self.window_shown
+            || (self.demo_home_cycles > 0 && self.demo_cycles_done < self.demo_home_cycles)
             || self.anim.page == AppPage::Playing
             || self.mpv_state == MpvState::Loading
             || self.library.pending_thumb_count() > 0

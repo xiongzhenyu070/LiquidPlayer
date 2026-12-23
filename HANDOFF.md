@@ -1,3 +1,8 @@
+## 2026-12-23 | Muse | `ai/muse/boot-optimize` acrylic ghost fix
+- **改动**：统一 `go_home()` 回主页路径（按钮/Tab/Esc）清 `active_play_idx`、`live_video_colors`、预览候选并抑制刚播项立即再预览，标题钉回 LiquidPlayer；新增 `has_live_video` 状态门控 ambient/zero-copy/预览卡；renderer `clear_live_video` 连 CPU 上传纹理一起清（不只 zero-copy ring）；预览卡 rect+scissor 裁剪（带单测）；`acrylic_merge` 用 bridge.w 区分主页（smoothstep 0.38–0.88）/播放页（0.10–0.55）阈值；主页 ambient 0.42 不拉高（预览时 0.48）。附 `LIQUID_DEMO_HOME_CYCLES` 程序化回归钩子。
+- **验证**：check/test/release 全绿；播放↔主页 5 循环日志每轮 title="LiquidPlayer"、active=None、has_live=false；主页截图无残影；同一视频 shown 2818/2808/3049ms、首视频帧 3540/3293/3543ms。
+- **遗留**：未合并 main、未 push。
+
 ## 2026-12-23 | Muse | `ai/muse/boot-optimize` white-window A+B+C
 - **改动**：窗口 `with_visible(false)` 隐藏创建，显示前上 DWM 亚克力+圆角+主题；渲染器全部管线编译移后台线程（`LiquidRenderer::new_parts` 只吃 cloneable wgpu Device/Queue/targets），主线程泵消息；renderer 就绪后直接驱动首帧 present（隐藏窗收不到 RedrawRequested），真液态玻璃首帧 present 后才 show，1.5s 超时兜底防永不显示；FilesPicked 在 renderer 就绪前排队+show 后补焦点。
 - **验证**：cargo check/test --workspace 全绿，release 同一视频 3 跑：shown_first_present 2874/3099/2981ms、首视频帧 3606/3587/3486ms，采样 Responding 全 True、无白闪路径（show 在 present 之后）。

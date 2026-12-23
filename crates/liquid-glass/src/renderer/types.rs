@@ -278,6 +278,13 @@ pub struct FrameScene<'a> {
     pub content_clip_y: u32,
     pub is_video_mode: bool,
     pub zero_copy_video: bool,
+    /// True only while a live video frame is actually bound for the
+    /// current page/preview. Cleared on return Home so a stale uploaded
+    /// or zero-copy texture can never leak into the Home acrylic field.
+    pub has_live_video: bool,
+    /// Home vs Playing: acrylic_merge uses a stricter content-presence
+    /// threshold on Home so residual alpha cannot punch through.
+    pub is_home: bool,
     pub video_rect: Rect,
     pub video_corner_radius: f32,
     pub primary_color: [f32; 3],

@@ -695,6 +695,29 @@ impl LiquidRenderer {
 
     /// True while background font files are still being merged in; the app
     /// keeps redrawing so the merge progresses frame by frame.
+    /// Scissor rect (x, y, w, h) clipping a live-video preview card to
+    /// its own rect, intersected with the surface and the content clip.
+    /// Without this the preview texture could bleed outside the card
+    /// (tilt/scale overshoot) and read as an acrylic ghost on Home.
+    pub(crate) fn preview_card_scissor(
+        card: &CoverCard,
+        sw_w: u32,
+        sw_h: u32,
+        clip_top: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let hw = card.size[0] * card.scale.max(0.01) * 0.5;
+        let hh = card.size[1] * card.scale.max(0.01) * 0.5;
+        let x0 = (card.center[0] - hw).floor().max(0.0) as u32;
+        let y0 = ((card.center[1] - hh).floor().max(0.0) as u32).max(clip_top);
+        let x1 = ((card.center[0] + hw).ceil().max(0.0) as u32).min(sw_w);
+        let y1 = ((card.center[1] + hh).ceil().max(0.0) as u32).min(sw_h);
+        if x1 <= x0 || y1 <= y0 {
+            None
+        } else {
+            Some((x0, y0, x1 - x0, y1 - y0))
+        }
+    }
+
     pub fn font_backfill_active(&self) -> bool {
         !self.font_backfill_queue.is_empty()
     }
@@ -1079,6 +1102,51 @@ impl LiquidRenderer {
         self.zero_copy_card_bgs = None;
     }
 
+    /// Drop every trace of the previous video: zero-copy ring AND the
+    /// CPU-uploaded fallback texture (replaced with the 2x2 dark
+    /// placeholder, bind groups rebuilt). Called on every return-Home
+    /// path so the acrylic prepare/merge passes have no stale frame
+    /// left to refract as a ghost image.
+    pub fn clear_live_video(&mut self, ctx: &GpuContext) {
+        self.clear_zero_copy_ring();
+        let (tex, view) = Self::create_rgba_texture(
+            &ctx.device,
+            &ctx.queue,
+            2,
+            2,
+            &[16, 18, 26, 255, 16, 18, 26, 255, 16, 18, 26, 255, 16, 18, 26, 255],
+            "video_frame_tex_cleared",
+        );
+        self.ambient_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("ambient_bg_cleared"),
+            layout: &self.ambient_bgl,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&self.linear_sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: self.ambient_uniform_buf.as_entire_binding(),
+                },
+            ],
+        });
+        self.video_card_bg = Self::make_card_bg(
+            &ctx.device,
+            &self.card_bgl,
+            &view,
+            &self.linear_sampler,
+            &self.card_uniform_buf,
+        );
+        self.video_tex = tex;
+        self.video_view = view;
+        self.video_dims = (2, 2);
+    }
+
     /// Uploads a 256-byte row-aligned `rgb0` decoded video frame into Vulkan texture memory (SW fallback).
     pub fn upload_video_frame(
         &mut self,
@@ -1221,7 +1289,9 @@ impl LiquidRenderer {
         let screen_size = [sw_w as f32, sw_h as f32];
 
         // 1. Upload Ambient / Video uniforms
-        let mode_val = if !scene.is_video_mode {
+        let mode_val = if !scene.is_video_mode || !scene.has_live_video {
+            // No live frame bound (Home, loading, just returned Home):
+            // ambient aurora only, never the stale video texture.
             0.0
         } else if scene.zero_copy_video && self.zero_copy_slots.is_some() {
             2.0
@@ -1402,7 +1472,7 @@ impl LiquidRenderer {
             });
 
         let swapchain_view = frame.texture.create_view(&TextureViewDescriptor::default());
-        let active_amb_bg = if scene.zero_copy_video {
+        let active_amb_bg = if scene.zero_copy_video && scene.has_live_video {
             self.zero_copy_slots
                 .as_ref()
                 .map(|slots| &slots[self.active_zero_copy_slot % 3].1)
@@ -1472,7 +1542,7 @@ impl LiquidRenderer {
                     rpass.set_pipeline(&self.card_pipeline);
                     for (i, card) in scene.cards[..card_count].iter().enumerate() {
                         let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
-                        let bg = if card.use_live_video {
+                        let bg = if card.use_live_video && scene.has_live_video {
                             if scene.zero_copy_video {
                                 self.zero_copy_card_bgs
                                     .as_ref()
@@ -1487,6 +1557,16 @@ impl LiquidRenderer {
                                 .unwrap_or(&self.fallback_cover_bg)
                         };
                         rpass.set_bind_group(0, bg, &[dyn_offset]);
+                        if card.use_live_video && scene.has_live_video {
+                            if let Some((sx, sy, sw2, sh2)) =
+                                Self::preview_card_scissor(card, sw_w, sw_h, clip_y)
+                            {
+                                rpass.set_scissor_rect(sx, sy, sw2, sh2);
+                                rpass.draw(0..6, 0..1);
+                                rpass.set_scissor_rect(0, 0, sw_w, sw_h);
+                                continue;
+                            }
+                        }
                         rpass.draw(0..6, 0..1);
                     }
                 }
@@ -1624,7 +1704,7 @@ impl LiquidRenderer {
                 let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels, [sw_w as f32, sw_h as f32]);
                 if !scene.is_video_mode && ctx.transparent_active {
                     let is_light = if scene.color_scheme == ColorScheme::Light { 1.0_f32 } else { 0.0_f32 };
-                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), scene.time, 0.0];
+                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), scene.time, if scene.is_home { 1.0 } else { 0.0 }];
                     ctx.queue.write_buffer(&self.acrylic_bridge_buf, 0, bytemuck::bytes_of(&bridge_u));
                     {
                         let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -1807,7 +1887,7 @@ impl LiquidRenderer {
                         rpass.set_pipeline(&self.card_pipeline);
                         for (i, card) in scene.cards[..card_count].iter().enumerate() {
                             let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
-                            let bg = if card.use_live_video {
+                            let bg = if card.use_live_video && scene.has_live_video {
                                 if scene.zero_copy_video {
                                     self.zero_copy_card_bgs
                                         .as_ref()
@@ -1822,6 +1902,16 @@ impl LiquidRenderer {
                                     .unwrap_or(&self.fallback_cover_bg)
                             };
                             rpass.set_bind_group(0, bg, &[dyn_offset]);
+                            if card.use_live_video && scene.has_live_video {
+                                if let Some((sx, sy, sw2, sh2)) =
+                                    Self::preview_card_scissor(card, sw_w, sw_h, clip_y)
+                                {
+                                    rpass.set_scissor_rect(sx, sy, sw2, sh2);
+                                    rpass.draw(0..6, 0..1);
+                                    rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
+                                    continue;
+                                }
+                            }
                             rpass.draw(0..6, 0..1);
                         }
                     }
@@ -2055,4 +2145,47 @@ impl LiquidRenderer {
         Ok(true)
     }
 
+}
+
+#[cfg(test)]
+mod scissor_tests {
+    use super::LiquidRenderer;
+    use crate::CoverCard;
+
+    fn card(cx: f32, cy: f32) -> CoverCard {
+        CoverCard {
+            cover_id: None,
+            center: [cx, cy],
+            size: [200.0, 120.0],
+            tilt_y_rad: 0.0,
+            scale: 1.0,
+            alpha: 1.0,
+            corner_radius: 16.0,
+            accent_rgb: [0.0; 3],
+            vinyl_reveal: 0.0,
+            reflection_alpha: 0.0,
+            hover_glow: 0.0,
+            progress_ratio: 0.0,
+            spin_angle: 0.0,
+            use_live_video: true,
+        }
+    }
+
+    #[test]
+    fn preview_scissor_clips_to_card_rect_and_surface() {
+        assert_eq!(
+            LiquidRenderer::preview_card_scissor(&card(300.0, 300.0), 1180, 720, 64),
+            Some((200, 240, 200, 120))
+        );
+        // Card hanging off the left edge / under the top clip.
+        assert_eq!(
+            LiquidRenderer::preview_card_scissor(&card(40.0, 80.0), 1180, 720, 64),
+            Some((0, 64, 140, 76))
+        );
+        // Fully under the clip: nothing to draw.
+        assert_eq!(
+            LiquidRenderer::preview_card_scissor(&card(300.0, 10.0), 1180, 720, 200),
+            None
+        );
+    }
 }

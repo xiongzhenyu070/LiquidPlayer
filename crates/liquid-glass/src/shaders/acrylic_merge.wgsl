@@ -1,7 +1,7 @@
 @group(0) @binding(0) var m_scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var m_content_srgb: texture_2d<f32>;
 @group(0) @binding(2) var m_glass_srgb: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time
+@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time, w = is_home
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -45,7 +45,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bevel_presence = smoothstep(0.05, 0.42, optical_delta) * 0.78;
     let empty_strength = max(interior_strength, bevel_presence);
 
-    let content_presence = smoothstep(0.18, 0.68, s.a);
+    // Home vs Playing thresholds: on Home the scene alpha is mostly
+    // the translucent ambient tint, so require much stronger content
+    // alpha before ramping to full refraction — otherwise faint
+    // residual alpha (e.g. right after returning from playback) gets
+    // amplified into a visible ghost. Playing (audio stage / chrome
+    // over content) keeps the sensitive ramp.
+    let is_home = u_bridge.w > 0.5;
+    let content_presence = select(
+        smoothstep(0.10, 0.55, s.a),
+        smoothstep(0.38, 0.88, s.a),
+        is_home
+    );
     let glass_strength = mix(empty_strength, 1.0, content_presence);
     let eff_a = clamp(g_lin.a * glass_strength, 0.0, 1.0);
     let out_rgb = glass_col_srgb * eff_a + s.rgb * (1.0 - eff_a);

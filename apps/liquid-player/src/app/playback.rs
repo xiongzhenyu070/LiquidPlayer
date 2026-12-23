@@ -43,8 +43,11 @@ impl LiquidPlayerApp {
                 if let Some(ref mpv) = self.mpv {
                     mpv.stop_to_home();
                 }
-                if let Some(ref mut renderer) = self.renderer {
-                    renderer.clear_zero_copy_ring();
+                self.has_live_video = false;
+                if let (Some(ref gpu), Some(ref mut renderer)) =
+                    (&self.gpu, &mut self.renderer)
+                {
+                    renderer.clear_live_video(gpu);
                 }
                 self.zero_copy_dims = (0, 0);
                 self.reset_video_ring_state();
@@ -60,11 +63,54 @@ impl LiquidPlayerApp {
     }
 
 
+    /// Single return-Home path (TopBackHome button, Tab, Escape):
+    /// clears every piece of playback state that could leave an
+    /// acrylic ghost — active index, live-video flag/textures,
+    /// preview candidate — and pins the title back to LiquidPlayer.
+    /// The just-played item is marked preview-finished so Home does
+    /// not instantly re-preview (and re-show) the same video.
+    pub(super) fn go_home(&mut self) {
+        self.cancel_pending_play();
+        self.save_current_progress();
+        let was_playing = self.active_play_idx.take();
+        self.stop_preview();
+        if let Some(ref mpv) = self.mpv {
+            mpv.stop_to_home();
+        }
+        self.has_live_video = false;
+        self.live_video_colors = None;
+        self.preview.candidate_idx = None;
+        self.preview.candidate_since = Instant::now();
+        if was_playing.is_some() {
+            self.preview.finished_idx = was_playing;
+        }
+        self.demo_preview_pin = None;
+        if let (Some(ref gpu), Some(ref mut renderer)) = (&self.gpu, &mut self.renderer) {
+            renderer.clear_live_video(gpu);
+        }
+        self.zero_copy_dims = (0, 0);
+        self.reset_video_ring_state();
+        self.anim.page = AppPage::Home;
+        self.anim.chrome_reveal.set_target(1.0);
+        if let Some(ref w) = self.window {
+            if w.fullscreen().is_some() {
+                w.set_fullscreen(None);
+            }
+            w.set_cursor_visible(true);
+            w.set_title("LiquidPlayer");
+            w.request_redraw();
+        }
+        log::info!(
+            "go_home: active_play_idx=None has_live_video=false title=LiquidPlayer"
+        );
+    }
+
     pub(super) fn play_library_index(&mut self, idx: usize) {
         if idx >= self.library.items.len() {
             return;
         }
         self.stop_preview();
+        self.has_live_video = false;
         self.reset_video_ring_state();
         self.preview.candidate_idx = None;
         self.preview.finished_idx = None;

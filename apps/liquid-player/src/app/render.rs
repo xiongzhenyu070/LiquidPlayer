@@ -412,6 +412,7 @@ impl LiquidPlayerApp {
                                     crate::boot::mark("render.first_video_frame_zero_copy");
                                 }
                                 self.has_active_zero_copy_frame = true;
+                                self.has_live_video = true;
                                 zero_copy_mode = true;
                                 renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
                                 if preview_is_video {
@@ -432,6 +433,7 @@ impl LiquidPlayerApp {
                                     vf.padded_bytes_per_row,
                                     &vf.pixels,
                                 );
+                                self.has_live_video = true;
                                 self.live_video_colors = Some((vf.primary_rgb, vf.secondary_rgb));
                                 self.last_uploaded_gen = vf.generation;
                                 if preview_is_video {
@@ -552,6 +554,7 @@ impl LiquidPlayerApp {
                 let preview_video_idx = if self.anim.page == AppPage::Home
                     && preview_is_video
                     && self.preview.has_video_frame
+                    && self.has_live_video
                 {
                     self.preview.active_idx
                 } else {
@@ -682,16 +685,26 @@ impl LiquidPlayerApp {
                     content_clip_y: built.content_clip_y,
                     is_video_mode: self.anim.page == AppPage::Playing && !is_audio_only,
                     zero_copy_video: zero_copy_mode
+                        && self.has_live_video
                         && ((self.anim.page == AppPage::Playing && !is_audio_only)
                             || (self.anim.page == AppPage::Home && preview_video_idx.is_some())),
+                    has_live_video: self.has_live_video
+                        && (self.anim.page == AppPage::Playing
+                            || preview_video_idx.is_some()),
+                    is_home: self.anim.page == AppPage::Home,
                     video_rect: built.video_rect,
                     video_corner_radius: built.video_corner_radius,
                     primary_color: self.anim.ambient_primary.value(),
                     secondary_color: self.anim.ambient_secondary.value(),
+                    // Home ambient is deliberately NOT raised: a
+                    // stronger tint only makes any residual alpha
+                    // more visible through the acrylic merge.
                     ambient_intensity: if self.anim.page == AppPage::Playing {
                         if is_audio_only { 0.45 } else { 0.30 }
-                    } else {
+                    } else if preview_video_idx.is_some() {
                         0.48
+                    } else {
+                        0.42
                     },
                     cards: &built.cards,
                     panels: &built.panels,
@@ -767,6 +780,57 @@ impl LiquidPlayerApp {
                 if self.rendered_frames == 1 {
                     self.spawn_mpv_init();
                 }
+                self.maybe_demo_home_cycle(now);
+    }
+    /// Regression harness (LIQUID_DEMO_HOME_CYCLES=N): play -> Home ->
+    /// play ... N times, logging title/state at each Home landing so
+    /// residual-ghost checks are programmatic, no mouse needed.
+    pub(super) fn maybe_demo_home_cycle(&mut self, now: Instant) {
+        if self.demo_home_cycles == 0 || self.demo_cycles_done >= self.demo_home_cycles {
+            return;
+        }
+        match self.demo_next_at {
+            None => {
+                if self.anim.page == AppPage::Playing && self.has_live_video {
+                    self.demo_next_at = Some(now + Duration::from_millis(1200));
+                }
+            }
+            Some(at) if now >= at => {
+                if self.anim.page == AppPage::Playing {
+                    self.go_home();
+                    self.demo_cycles_done += 1;
+                    let title = self
+                        .window
+                        .as_ref()
+                        .map(|w| w.title())
+                        .unwrap_or_default();
+                    log::info!(
+                        "demo_home_cycle {}/{} title={:?} active_play_idx={:?} has_live_video={}",
+                        self.demo_cycles_done,
+                        self.demo_home_cycles,
+                        title,
+                        self.active_play_idx,
+                        self.has_live_video
+                    );
+                    if self.demo_cycles_done >= self.demo_home_cycles {
+                        log::info!("demo_home_cycles DONE");
+                        self.demo_next_at = None;
+                    } else {
+                        self.demo_next_at = Some(now + Duration::from_millis(900));
+                    }
+                } else {
+                    let idx = self
+                        .anim
+                        .selected_idx
+                        .min(self.library.items.len().saturating_sub(1));
+                    if !self.library.items.is_empty() {
+                        self.play_library_index(idx);
+                    }
+                    self.demo_next_at = Some(now + Duration::from_millis(1600));
+                }
+            }
+            _ => {}
+        }
     }
 }
 

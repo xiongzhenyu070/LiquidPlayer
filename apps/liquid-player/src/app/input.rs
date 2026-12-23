@@ -1,5 +1,5 @@
 use super::{LiquidPlayerApp, SPEED_PRESETS};
-use crate::ui::{probe_media_details, AppPage, HomeStyle, WidgetId};
+use crate::ui::{probe_media_details, HomeStyle, WidgetId};
 use liquid_glass::hit_test_resize_border;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, ResizeDirection};
@@ -153,25 +153,7 @@ impl LiquidPlayerApp {
                 });
             }
             WidgetId::TopBackHome => {
-                self.cancel_pending_play();
-                self.save_current_progress();
-                if let Some(ref mpv) = self.mpv {
-                    mpv.stop_to_home();
-                }
-                if let Some(ref mut renderer) = self.renderer {
-                    renderer.clear_zero_copy_ring();
-                }
-                self.zero_copy_dims = (0, 0);
-                self.reset_video_ring_state();
-                self.anim.page = AppPage::Home;
-                self.anim.chrome_reveal.set_target(1.0);
-                if let Some(ref w) = self.window {
-                    if w.fullscreen().is_some() {
-                        w.set_fullscreen(None);
-                    }
-                    w.set_cursor_visible(true);
-                    w.set_title("LiquidPlayer");
-                }
+                self.go_home();
             }
             WidgetId::TopOpenFile | WidgetId::HeroOpenVideo => {
                 self.trigger_open_file_dialog();
