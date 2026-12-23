@@ -7,6 +7,7 @@
 //!            adaptive underlying luminance/hue sampling, Fresnel specular, SDF vector icons)
 //! - Pass 4:  Crisp GPU CJK & Latin typography via `glyphon`
 
+mod font_boot;
 mod liquid_bridge;
 mod pipelines;
 mod text;
@@ -19,8 +20,11 @@ use glyphon::{
     Buffer as TextBuffer, Cache as GlyphonCache, Family, FontSystem, Resolution, SwashCache,
     TextAtlas, TextRenderer, Viewport,
 };
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::mem::size_of;
 use wgpu::util::DeviceExt;
 use wgpu::*;
@@ -98,10 +102,19 @@ pub struct LiquidRenderer {
     overlay_text_cache: Vec<TextCacheKey>,
     frame_counter: u64,
     cjk_family_name: Option<String>,
+    // Boot step 2: background full-font-library backfill (see font_boot.rs).
+    font_ui_face: Option<String>,
+    font_backfill_rx: Option<Receiver<Vec<PathBuf>>>,
+    font_backfill_queue: VecDeque<PathBuf>,
+    font_backfill_started: Option<Instant>,
 }
 
 impl LiquidRenderer {
-    pub fn new(ctx: &GpuContext) -> Self {
+    pub fn new(
+        ctx: &GpuContext,
+        locale: &str,
+        font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         crate::boot::mark("renderer.enter");
         let _bt=Instant::now();
         let device = &ctx.device;
@@ -660,29 +673,17 @@ impl LiquidRenderer {
 
         crate::boot::span("renderer.pipeline_acrylic_x2",_bt); let _bt=Instant::now();
         // --- Pass 4: Glyphon GPU Typography ---
-        let font_system = FontSystem::new();
-        crate::boot::span("renderer.font_system_new_scan",_bt); let _bt=Instant::now();
-        let preferred_candidates = [
-            "Microsoft YaHei UI",
-            "Microsoft YaHei",
-            "PingFang SC",
-            "DengXian",
-            "SimHei",
-        ];
-        let mut cjk_family_name = None;
-        for cand in preferred_candidates {
-            let exists = font_system
-                .db()
-                .faces()
-                .any(|f| f.families.iter().any(|(name, _)| name.eq_ignore_ascii_case(cand)));
-            if exists {
-                cjk_family_name = Some(cand.to_string());
-                break;
-            }
-        }
+        // Boot step 2: load only the system UI font family now; the full
+        // font library is scanned on a background thread and merged in
+        // after the first frame (see font_boot.rs).
+        let font_boot = font_boot::build_font_system(locale, font_wake);
+        crate::boot::span("renderer.font_system_targeted",_bt); let _bt=Instant::now();
+        let font_system = font_boot.font_system;
+        let cjk_family_name = font_boot.family_name;
+        let font_ui_face = font_boot.ui_face;
+        let font_backfill_rx = font_boot.backfill_rx;
         log::info!("Selected UI typography family: {:?}", cjk_family_name);
 
-        crate::boot::span("renderer.font_family_select",_bt); let _bt=Instant::now();
         let swash_cache = SwashCache::new();
         let glyphon_cache = GlyphonCache::new(device);
         let glyphon_viewport = Viewport::new(device, &glyphon_cache);
@@ -759,7 +760,109 @@ impl LiquidRenderer {
             overlay_text_cache: Vec::new(),
             frame_counter: 0,
             cjk_family_name,
+            font_ui_face,
+            font_backfill_rx,
+            font_backfill_queue: VecDeque::new(),
+            font_backfill_started: None,
         }
+    }
+
+
+    /// True while background font files are still being merged in; the app
+    /// keeps redrawing so the merge progresses frame by frame.
+    pub fn font_backfill_active(&self) -> bool {
+        !self.font_backfill_queue.is_empty()
+    }
+
+    /// True while the background scan or merge is still outstanding; the
+    /// app uses this for a low-frequency wake-up tick as a safety net.
+    pub fn font_backfill_pending(&self) -> bool {
+        self.font_backfill_rx.is_some() || !self.font_backfill_queue.is_empty()
+    }
+
+    /// Merge background-scanned font files into the live database, a few
+    /// milliseconds per frame so first-frame text never hitches. Existing
+    /// face IDs stay valid because files are appended, never replaced.
+    fn poll_font_backfill(&mut self) {
+        if let Some(rx) = &self.font_backfill_rx {
+            match rx.try_recv() {
+                Ok(paths) => {
+                    let existing: HashSet<String> = self
+                        .font_system
+                        .db()
+                        .faces()
+                        .filter_map(|f| match &f.source {
+                            glyphon::fontdb::Source::File(p) => {
+                                Some(font_boot::normalize_path_key(p))
+                            }
+                            glyphon::fontdb::Source::SharedFile(p, _) => {
+                                Some(font_boot::normalize_path_key(p))
+                            }
+                            glyphon::fontdb::Source::Binary(_) => None,
+                        })
+                        .collect();
+                    self.font_backfill_queue = paths
+                        .into_iter()
+                        .filter(|p| !existing.contains(&font_boot::normalize_path_key(p)))
+                        .collect();
+                    self.font_backfill_rx = None;
+                    self.font_backfill_started = Some(Instant::now());
+                    log::info!(
+                        "Font boot: merging {} background font file(s)",
+                        self.font_backfill_queue.len()
+                    );
+                    if self.font_backfill_queue.is_empty() {
+                        self.finish_font_backfill();
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.font_backfill_rx = None;
+                }
+            }
+        }
+        if self.font_backfill_queue.is_empty() {
+            return;
+        }
+        let budget_start = Instant::now();
+        while let Some(path) = self.font_backfill_queue.pop_front() {
+            if let Err(e) = self.font_system.db_mut().load_font_file(&path) {
+                log::warn!("Font boot: backfill load {} failed: {e}", path.display());
+            }
+            if budget_start.elapsed() >= Duration::from_millis(6) {
+                break;
+            }
+        }
+        if self.font_backfill_queue.is_empty() {
+            self.finish_font_backfill();
+        }
+    }
+
+    fn finish_font_backfill(&mut self) {
+        if let Some(started) = self.font_backfill_started.take() {
+            crate::boot::span("renderer.font_backfill_merge", started);
+        }
+        crate::boot::mark("renderer.font_backfill_complete");
+        let family = font_boot::select_family(
+            self.font_system.db(),
+            self.font_ui_face.as_deref(),
+        );
+        if family != self.cjk_family_name {
+            log::info!(
+                "Font boot: family {:?} -> {:?} after backfill",
+                self.cjk_family_name,
+                family
+            );
+            self.cjk_family_name = family;
+        }
+        // Already-shaped labels may contain .notdef for glyphs that only
+        // exist in the full library (rare CJK, emoji): force a re-shape.
+        self.text_cache.clear();
+        self.overlay_text_cache.clear();
+        log::info!(
+            "Font boot: full library merged, {} face(s) available",
+            self.font_system.db().len()
+        );
     }
 
     pub fn notify_resized(&mut self, ctx: &GpuContext) {
@@ -1002,6 +1105,7 @@ impl LiquidRenderer {
     }
 
     pub fn render_frame(&mut self, ctx: &mut GpuContext, scene: &FrameScene<'_>) -> Result<(), String> {
+        self.poll_font_backfill();
         let sw_w = ctx.config.width;
         let sw_h = ctx.config.height;
         if sw_w == 0 || sw_h == 0 {

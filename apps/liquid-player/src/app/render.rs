@@ -634,7 +634,8 @@ impl LiquidPlayerApp {
                                     || el + Duration::from_millis(420) >= lim
                             })
                             .unwrap_or(false));
-                let keep_animating = spring_active
+                let keep_animating = renderer.font_backfill_active()
+                    || spring_active
                     || preview_fading
                     || self.anim.dragging_switch.is_some()
                     || self.sweep_anim.is_some()

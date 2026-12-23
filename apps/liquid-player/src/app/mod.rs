@@ -392,7 +392,12 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
 
         crate::boot::span("resumed.gpu_context_total",_bt); let _bt=Instant::now();
-        let renderer = LiquidRenderer::new(&gpu);
+        let font_proxy = self.event_proxy.clone();
+        let font_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = font_proxy.send_event(UserEvent::Tick);
+        });
+        let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
+        let renderer = LiquidRenderer::new(&gpu, locale, Some(font_wake));
         crate::boot::span("resumed.renderer_total",_bt); let _bt=Instant::now();
         let proxy = self.event_proxy.clone();
         let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -977,7 +982,12 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             self.preview.candidate_idx.is_some() || self.preview.active_idx.is_some();
         let need_tick = self.anim.page == AppPage::Playing
             || self.library.pending_thumb_count() > 0
-            || preview_pending;
+            || preview_pending
+            || self
+                .renderer
+                .as_ref()
+                .map(|r| r.font_backfill_pending())
+                .unwrap_or(false);
         let tick_ms = if preview_pending { 100 } else { 250 };
         let mut wake_at: Option<Instant> = None;
 

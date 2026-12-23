@@ -1,4 +1,8 @@
-﻿## 2026-12-23 Muse ai/muse/boot-timing
+## 2026-12-23 | Muse | `ai/muse/boot-optimize` step 2
+- **改动**：字体定向加载——SystemParametersInfoW 取系统 UI 字体面名、注册表 Fonts 表解析文件，只加载该家族进空 fontdb；完整字库后台线程扫描、首帧后按帧预算增量合并并清文本缓存重排；定向失败回退同步全扫。不打包字体、不写死盘符/字体名。
+- **验证**：cargo check/test --workspace 全绿，release 同一视频冷1热2：request_redraw 冷 4627ms / 热 3279、3456ms（基线冷 15266 / 热 2962、3169；冷为编译后首跑、系统缓存未清）；字体定向加载 2.5-5.4ms，后台合并 256 faces 完成，中文 UI 家族 Microsoft YaHei UI。
+- **遗留**：mpv 仍同步初始化（step 3 处理）；未合并 main、未 push。
+## 2026-12-23 Muse ai/muse/boot-timing
 - 启动链全段 Instant 计时埋点（boot.rs x3，LIQUID_BOOT_LOG），release 实测冷15.3s/热3.0s到首帧请求；头号管线编译无缓存，冷字体扫描4.2s，mpv冷3.3s热0.17s。报告在 Muse workspace proactivity/liquid-boot-timing-20261223。
 - 验证：release 编译通过，视频拉起播放 zero-copy 首帧确认。未合并 main。
 
