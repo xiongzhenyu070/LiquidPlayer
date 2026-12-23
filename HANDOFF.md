@@ -1,3 +1,7 @@
+## 2026-12-24 | Muse | `ai/muse/boot-optimize` Gemini iteration: Wait flow, error scope, timing marks
+- **改动**：主页流光去 Poll 改 Wait/WaitUntil + RedrawRequested 末尾条件 redraw（VSync 满帧），最小化/尺寸0停渲染，失焦主页流光降频 100ms tick，dt 钳制 0.05s；liquid_glass under_luma 含除法采样 mix 改 if/else（纯常量嵌套 mix 保留）；renderer-init 用 push_error_scope(Validation)+guard.pop() 捕获 wgpu 校验错误走 RendererFailed，DXC->FXC 重建前显式 drop mpv/zero-copy/renderer/GpuContext(Surface)；计时单次硬口径 t_first_glass_present/t_window_shown/t_ui_ready/t_first_video_present（boot::mark_once）。
+- **验证**：check/test(18)/release 全绿（1 既有 warning）；Inno 覆盖安装（exe 11,509,760B，config 未碰）；同视频冷1（安装后首跑）t_first_glass 6518ms/t_window_shown 6602ms 无首视频帧（字体后台扫描 5.76s 同期），热2 t_first_glass 809/759ms、t_window_shown 850/791ms、t_first_video_present 1815/1685ms；主页 smoke 1584 帧/12s（Wait 驱动满帧流光），截图 shots/home-gemini-iter.png。
+- **遗留**：未合并 main、未 push；冷1 异常慢待 Gemini 复核（DXC 缓存/字体扫描竞争嫌疑）。
 ## 2026-12-24 | Muse | `ai/muse/boot-optimize` performance wrap-up + install
 - **验证**：cargo check/test --workspace 全绿（18 tests，1 个既有 font_boot warning）；release 绿；Inno 打包 dist/LiquidPlayer-Setup-1.0.0.exe（51,621,205B，含 DXC dll+licences）覆盖安装到 Local\Programs\LiquidPlayer（exe 11,498,496B + dxcompiler 22,462,304B + dxil 2,070,824B），config.json sha256 安装前后一致未碰。
 - **计时**（安装版+DXC，同视频 2026-02-16 13-28-29.mp4）：冷1 shown_first_present 1011ms / 首视频帧 2717ms；热2 shown 1023/996ms / 首视频帧 2086/2046ms。主页 smoke 满帧流光（144Hz，约 1550 帧/12s 主页、播放页不抢）。

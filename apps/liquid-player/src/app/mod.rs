@@ -238,6 +238,8 @@ pub struct LiquidPlayerApp {
     /// winit Occluded state: Home flow pauses while fully covered /
     /// minimized so Poll never busy-spins on an invisible surface.
     window_occluded: bool,
+    window_focused: bool,
+    next_unfocused_flow_at: Option<Instant>,
     /// DXC isolation: set once we rebuilt GPU+renderer on FXC after
     /// a DXC pipeline-compile failure, so we never loop.
     dxc_fallback_tried: bool,
@@ -369,6 +371,8 @@ impl LiquidPlayerApp {
             event_proxy,
             window_shown: false,
             window_occluded: false,
+            window_focused: true,
+            next_unfocused_flow_at: None,
             dxc_fallback_tried: false,
             renderer_loading: false,
             renderer_ready_at: None,
@@ -474,6 +478,7 @@ impl LiquidPlayerApp {
             w.request_redraw();
         }
         crate::boot::mark(&format!("window.shown_{reason}"));
+        crate::boot::mark_once("t_window_shown");
         log::info!("Window shown ({reason})");
     }
 
@@ -498,6 +503,11 @@ impl LiquidPlayerApp {
         let spawned = std::thread::Builder::new()
             .name("renderer-init".into())
             .spawn(move || {
+                // Capture wgpu validation errors (e.g. DXC rejecting a
+                // pipeline) as a value instead of relying only on the
+                // fatal-panic path, so RendererFailed/FXC rebuild gets
+                // the real error text.
+                let error_scope = device.clone().push_error_scope(wgpu::ErrorFilter::Validation);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     LiquidRenderer::new_parts(
                     device,
@@ -510,8 +520,14 @@ impl LiquidPlayerApp {
                     theme,
                     )
                 }));
-                match result {
-                    Ok(renderer) => {
+                let scope_error = pollster::block_on(error_scope.pop());
+                match (result, scope_error) {
+                    (Ok(_renderer), Some(err)) => {
+                        let _ = ready_proxy.send_event(UserEvent::RendererFailed(format!(
+                            "wgpu validation error during renderer init: {err}"
+                        )));
+                    }
+                    (Ok(renderer), None) => {
                         if ready_proxy
                             .send_event(UserEvent::RendererReady(Box::new(renderer)))
                             .is_err()
@@ -519,7 +535,7 @@ impl LiquidPlayerApp {
                             log::info!("renderer-init: app closed during init, renderer dropped");
                         }
                     }
-                    Err(payload) => {
+                    (Err(payload), _) => {
                         let msg = payload
                             .downcast_ref::<&str>()
                             .map(|s| s.to_string())
@@ -607,8 +623,18 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     );
                     crate::boot::mark("renderer.dxc_fallback_fxc_rebuild");
                     std::env::set_var("WGPU_DX12_COMPILER", "fxc");
-                    self.renderer = None;
-                    self.gpu = None;
+                    // Release every old GPU object BEFORE creating the
+                    // new context on the same window: mpv/zero-copy
+                    // textures, then renderer pipelines, then the
+                    // GpuContext itself (its Surface must be gone or
+                    // the new create_surface on this HWND can fail /
+                    // keep the old DXC swapchain alive).
+                    self.mpv = None;
+                    self.pending_zero_copy_ring = None;
+                    self.has_active_zero_copy_frame = false;
+                    self.has_live_video = false;
+                    drop(self.renderer.take());
+                    drop(self.gpu.take());
                     let window = self.window.clone().expect("window exists on renderer failure");
                     match GpuContext::new(window, _event_loop, self.config.hdr_output) {
                         Ok(gpu) => {
@@ -750,6 +776,16 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 self.persist_volume_if_needed();
                 self.library.save();
                 event_loop.exit();
+            }
+
+            WindowEvent::Focused(focused) => {
+                self.window_focused = focused;
+                if focused {
+                    self.next_unfocused_flow_at = None;
+                    if let Some(ref w) = self.window {
+                        w.request_redraw();
+                    }
+                }
             }
 
             WindowEvent::Occluded(occluded) => {
@@ -1313,19 +1349,44 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         // swapchain is AutoVsync/Fifo, so this runs at panel rate
         // (e.g. 120Hz) without tearing. Playing page is excluded:
         // video frames drive redraws there, flow must not steal it.
+        let window_live = self
+            .window
+            .as_ref()
+            .map(|w| {
+                let s = w.inner_size();
+                s.width > 0 && s.height > 0 && !w.is_minimized().unwrap_or(false)
+            })
+            .unwrap_or(false);
         let home_flow = self.window_shown
             && !self.window_occluded
             && !self.closing
             && self.renderer.is_some()
             && self.anim.page == AppPage::Home
-            && self
-                .window
-                .as_ref()
-                .map(|w| !w.is_minimized().unwrap_or(false))
-                .unwrap_or(false);
-        if home_flow {
-            if let Some(ref w) = self.window {
-                w.request_redraw();
+            && window_live;
+        // Focused Home flow is driven by the conditional request_redraw
+        // at the end of RedrawRequested (VSync-paced, no Poll busy-spin).
+        // Unfocused Home flow降频 to a 100ms tick so the light field
+        // still moves without burning a core behind other windows.
+        if home_flow && !self.window_focused {
+            match self.next_unfocused_flow_at {
+                Some(at) if now < at => {
+                    wake_at = Some(match wake_at {
+                        Some(w) if w < at => w,
+                        _ => at,
+                    });
+                }
+                _ => {
+                    self.next_unfocused_flow_at =
+                        Some(now + Duration::from_millis(100));
+                    if let Some(ref w) = self.window {
+                        w.request_redraw();
+                    }
+                    let at = now + Duration::from_millis(100);
+                    wake_at = Some(match wake_at {
+                        Some(w) if w < at => w,
+                        _ => at,
+                    });
+                }
             }
         }
 
@@ -1354,8 +1415,6 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     self.library.save();
                 }
                 event_loop.exit();
-            } else if home_flow {
-                event_loop.set_control_flow(ControlFlow::Poll);
             } else {
                 let target = match wake_at {
                     Some(t) if t < deadline => t,
@@ -1363,8 +1422,6 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 };
                 event_loop.set_control_flow(ControlFlow::WaitUntil(target));
             }
-        } else if home_flow {
-            event_loop.set_control_flow(ControlFlow::Poll);
         } else if let Some(t) = wake_at {
             event_loop.set_control_flow(ControlFlow::WaitUntil(t));
         } else {

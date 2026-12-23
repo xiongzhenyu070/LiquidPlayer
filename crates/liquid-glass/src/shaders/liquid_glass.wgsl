@@ -627,7 +627,17 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             clamp(center * inv_scr, vec2<f32>(0.01), vec2<f32>(0.99)),
             2.5
         ).rgb;
-        let under_luma = mix(mix(0.15, 0.85, f32(u_glob.light_mode > 0.5)), dot(under_rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722)), f32(under_a > 0.35)); // nested select() breaks DXC
+        // Branch instead of mix(): the sampled/divided arm must not be
+    // evaluated when there is no content under the glass. Pure-constant
+    // nested mix() elsewhere stays (DXC-safe, see HANDOFF).
+    var under_luma: f32;
+    if (under_a > 0.35) {
+        under_luma = dot(under_rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722));
+    } else if (u_glob.light_mode > 0.5) {
+        under_luma = 0.85;
+    } else {
+        under_luma = 0.15;
+    }
         icon_cov = icon_alpha * 0.96;
         let dark_ink = smoothstep(0.45, 0.62, under_luma);
         let adaptive_icon_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.11), dark_ink);

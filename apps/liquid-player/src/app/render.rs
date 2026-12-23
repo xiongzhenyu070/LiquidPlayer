@@ -141,7 +141,7 @@ impl LiquidPlayerApp {
 
     pub(super) fn render_redraw_frame(&mut self) {
                 let now = Instant::now();
-                let dt = now.duration_since(self.last_tick).as_secs_f32();
+                let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.05);
                 self.last_tick = now;
                 let elapsed = now.duration_since(self.boot_instant).as_secs_f32();
 
@@ -389,6 +389,14 @@ impl LiquidPlayerApp {
                 else {
                     return;
                 };
+                // Minimized / zero-size: stop rendering entirely (the
+                // flow resumes from Occluded/Focused/Resized redraws).
+                if self.window_shown {
+                    let s = win.inner_size();
+                    if s.width == 0 || s.height == 0 || win.is_minimized().unwrap_or(false) {
+                        return;
+                    }
+                }
 
                 // 1. Drain newly extracted cover art thumbnails from background worker
                 while let Ok(ready) = self.library.ready_rx.try_recv() {
@@ -720,6 +728,13 @@ impl LiquidPlayerApp {
                 };
                 if presented && self.rendered_frames == 0 {
                     crate::boot::mark("render.first_frame_presented");
+                    crate::boot::mark_once("t_first_glass_present");
+                }
+                if presented
+                    && self.anim.page == AppPage::Playing
+                    && self.has_live_video
+                {
+                    crate::boot::mark_once("t_first_video_present");
                 }
                 // White-window C: the first true liquid-glass frame is
                 // on the swapchain; only now does the window become
@@ -741,6 +756,8 @@ impl LiquidPlayerApp {
                         win.focus_window();
                     }
                     crate::boot::mark("window.shown_first_present");
+                    crate::boot::mark_once("t_window_shown");
+                    crate::boot::mark_once("t_ui_ready");
                     log::info!("Window shown (first_present)");
                 }
                 if self.has_active_zero_copy_frame && self.rendered_frames < 3 { crate::boot::mark("render.zero_copy_frame_seen"); }
@@ -765,9 +782,15 @@ impl LiquidPlayerApp {
                             .unwrap_or(false));
                 // Home flow: continuous full-rate redraw on Home so
                 // ambient/acrylic light fields move; Playing excluded.
-                let keep_animating = (self.anim.page == AppPage::Home
-                    && self.window_shown
-                    && !self.window_occluded)
+                let win_live = {
+                    let s = win.inner_size();
+                    s.width > 0 && s.height > 0 && !win.is_minimized().unwrap_or(false)
+                };
+                let keep_animating = win_live
+                    && ((self.anim.page == AppPage::Home
+                        && self.window_shown
+                        && self.window_focused
+                        && !self.window_occluded)
                     || spinner_active
                     || renderer.font_backfill_active()
                     || spring_active
@@ -775,7 +798,7 @@ impl LiquidPlayerApp {
                     || self.anim.dragging_switch.is_some()
                     || self.sweep_anim.is_some()
                     || self.anim.vinyl_spin_vel.value.abs() > 0.01
-                    || !self.anim.vinyl_spin_vel.is_settled(1e-3);
+                    || !self.anim.vinyl_spin_vel.is_settled(1e-3));
                 if keep_animating {
                     win.request_redraw();
                 }
