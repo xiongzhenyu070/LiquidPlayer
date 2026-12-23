@@ -46,11 +46,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     var virtual_acrylic: vec3<f32>;
     if (is_light) {
-        let base = vec3<f32>(0.85, 0.87, 0.91);
-        let sky = vec3<f32>(0.78, 0.86, 0.95);
-        let pearl = vec3<f32>(0.93, 0.93, 0.96);
-        let lilac = vec3<f32>(0.87, 0.83, 0.94);
-        let warm = vec3<f32>(0.94, 0.89, 0.87);
+        // Dark-adaptive: light field must not wash out dark content below.
+        // Blue-white flow, but at mid luminance so bevels refract colour,
+        // not white fog.
+        let base = vec3<f32>(0.16, 0.21, 0.30);
+        let sky = vec3<f32>(0.18, 0.34, 0.55);
+        let pearl = vec3<f32>(0.38, 0.48, 0.62);
+        let lilac = vec3<f32>(0.32, 0.27, 0.48);
+        let warm = vec3<f32>(0.48, 0.36, 0.30);
         virtual_acrylic = base
             + (sky - base) * (orb_a * 0.24 + wave1 * 0.06)
             + (lilac - base) * (orb_b * 0.22 + wave2 * 0.05)
