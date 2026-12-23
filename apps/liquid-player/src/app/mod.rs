@@ -238,6 +238,9 @@ pub struct LiquidPlayerApp {
     /// winit Occluded state: Home flow pauses while fully covered /
     /// minimized so Poll never busy-spins on an invisible surface.
     window_occluded: bool,
+    /// DXC isolation: set once we rebuilt GPU+renderer on FXC after
+    /// a DXC pipeline-compile failure, so we never loop.
+    dxc_fallback_tried: bool,
     renderer_loading: bool,
     renderer_ready_at: Option<Instant>,
     pending_focus_on_show: bool,
@@ -366,6 +369,7 @@ impl LiquidPlayerApp {
             event_proxy,
             window_shown: false,
             window_occluded: false,
+            dxc_fallback_tried: false,
             renderer_loading: false,
             renderer_ready_at: None,
             pending_focus_on_show: false,
@@ -473,6 +477,87 @@ impl LiquidPlayerApp {
         log::info!("Window shown ({reason})");
     }
 
+    /// Spawn background pipeline compilation for `gpu` and arm mpv
+    /// spawn params. Used by `resumed` and by the DXC->FXC rebuild
+    /// in the RendererFailed handler.
+    fn spawn_renderer(&mut self, gpu: &GpuContext) {
+        let font_proxy = self.event_proxy.clone();
+        let font_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = font_proxy.send_event(UserEvent::Tick);
+        });
+        let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
+        let theme = self.anim.theme;
+        let device = gpu.device.clone();
+        let queue = gpu.queue.clone();
+        let target_format = gpu.config.format;
+        let hdr_active = gpu.hdr_active;
+        let targets = gpu.targets.clone();
+        let ready_proxy = self.event_proxy.clone();
+        self.renderer_loading = true;
+        crate::boot::mark("renderer_async.spawn");
+        let spawned = std::thread::Builder::new()
+            .name("renderer-init".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    LiquidRenderer::new_parts(
+                    device,
+                    queue,
+                    target_format,
+                    hdr_active,
+                    targets,
+                    locale,
+                    Some(font_wake),
+                    theme,
+                    )
+                }));
+                match result {
+                    Ok(renderer) => {
+                        if ready_proxy
+                            .send_event(UserEvent::RendererReady(Box::new(renderer)))
+                            .is_err()
+                        {
+                            log::info!("renderer-init: app closed during init, renderer dropped");
+                        }
+                    }
+                    Err(payload) => {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "unknown panic".to_string());
+                        let _ = ready_proxy.send_event(UserEvent::RendererFailed(msg));
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::error!("renderer-init: failed to spawn thread: {e}");
+            self.renderer_loading = false;
+            let renderer = LiquidRenderer::new(gpu, locale, None, theme);
+            self.renderer = Some(renderer);
+            self.renderer_ready_at = Some(Instant::now());
+        }
+                // Boot step 3: do NOT initialize libmpv here. The renderer is ready,
+        // so request the first true liquid-glass frame immediately and let
+        // `spawn_mpv_init` run on a background thread after that frame is
+        // presented (with a timed fallback in `about_to_wait` if the first
+        // redraw is somehow never delivered, e.g. a fully occluded window).
+        let av_opts = MpvAvOptions {
+            audio_passthrough: self.config.audio_passthrough,
+            audio_exclusive: self.config.audio_exclusive,
+            hdr_compute_peak: self.config.hdr_compute_peak,
+            hdr_output: gpu.hdr_active,
+        };
+        self.mpv_spawn_params = Some(MpvSpawnParams {
+            vendor_id: gpu.adapter_info.vendor,
+            device_id: gpu.adapter_info.device,
+            zero_copy_capable: gpu.zero_copy_capable,
+            av_opts,
+        });
+        // mpv spawn fallback is armed in `on_renderer_ready` (after the
+        // first frame), not here: the 700ms timer must not fire while
+        // pipelines are still compiling on the background thread.
+            }
+
 }
 
 impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
@@ -509,12 +594,39 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 self.on_renderer_ready(renderer);
             }
             UserEvent::RendererFailed(err) => {
-                // Never leave an invisible zombie: if pipeline
-                // compilation panics (e.g. an incompatible side-by-side
-                // dxcompiler.dll), log loudly and exit cleanly.
-                log::error!("Renderer initialization failed: {err}");
-                self.renderer_loading = false;
-                _event_loop.exit();
+                // DXC isolation: a side-by-side dxcompiler.dll that
+                // rejects a pipeline (e.g. naga HLSL DXC refuses with
+                // E_INVALIDARG) must never kill startup. Rebuild the
+                // whole GPU context + renderer once on FXC; only a
+                // failure there (or a non-DXC failure) exits.
+                let dxc_was_active = self.gpu.as_ref().map(|g| g.dxc_active).unwrap_or(false);
+                if dxc_was_active && !self.dxc_fallback_tried && !self.closing {
+                    self.dxc_fallback_tried = true;
+                    log::error!(
+                        "Renderer init failed under DXC ({err}); rebuilding GPU+renderer on FXC"
+                    );
+                    crate::boot::mark("renderer.dxc_fallback_fxc_rebuild");
+                    std::env::set_var("WGPU_DX12_COMPILER", "fxc");
+                    self.renderer = None;
+                    self.gpu = None;
+                    let window = self.window.clone().expect("window exists on renderer failure");
+                    match GpuContext::new(window, _event_loop, self.config.hdr_output) {
+                        Ok(gpu) => {
+                            self.spawn_renderer(&gpu);
+                            self.gpu = Some(gpu);
+                        }
+                        Err(e) => {
+                            log::error!("FXC fallback GPU initialization failed: {e}");
+                            self.renderer_loading = false;
+                            _event_loop.exit();
+                        }
+                    }
+                } else {
+                    // Never leave an invisible zombie.
+                    log::error!("Renderer initialization failed: {err}");
+                    self.renderer_loading = false;
+                    _event_loop.exit();
+                }
             }
             UserEvent::MpvReady(engine) => {
                 self.on_mpv_ready(engine);
@@ -607,82 +719,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         // hidden window can never be dragged into a "not responding"
         // ghost); `UserEvent::RendererReady` mounts the renderer and
         // the first presented frame triggers the show.
-        let font_proxy = self.event_proxy.clone();
-        let font_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = font_proxy.send_event(UserEvent::Tick);
-        });
-        let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
-        let theme = self.anim.theme;
-        let device = gpu.device.clone();
-        let queue = gpu.queue.clone();
-        let target_format = gpu.config.format;
-        let hdr_active = gpu.hdr_active;
-        let targets = gpu.targets.clone();
-        let ready_proxy = self.event_proxy.clone();
-        self.renderer_loading = true;
-        crate::boot::mark("renderer_async.spawn");
-        let spawned = std::thread::Builder::new()
-            .name("renderer-init".into())
-            .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    LiquidRenderer::new_parts(
-                    device,
-                    queue,
-                    target_format,
-                    hdr_active,
-                    targets,
-                    locale,
-                    Some(font_wake),
-                    theme,
-                    )
-                }));
-                match result {
-                    Ok(renderer) => {
-                        if ready_proxy
-                            .send_event(UserEvent::RendererReady(Box::new(renderer)))
-                            .is_err()
-                        {
-                            log::info!("renderer-init: app closed during init, renderer dropped");
-                        }
-                    }
-                    Err(payload) => {
-                        let msg = payload
-                            .downcast_ref::<&str>()
-                            .map(|s| s.to_string())
-                            .or_else(|| payload.downcast_ref::<String>().cloned())
-                            .unwrap_or_else(|| "unknown panic".to_string());
-                        let _ = ready_proxy.send_event(UserEvent::RendererFailed(msg));
-                    }
-                }
-            });
-        if let Err(e) = spawned {
-            log::error!("renderer-init: failed to spawn thread: {e}");
-            self.renderer_loading = false;
-            let renderer = LiquidRenderer::new(&gpu, locale, None, theme);
-            self.renderer = Some(renderer);
-            self.renderer_ready_at = Some(Instant::now());
-        }
+        self.spawn_renderer(&gpu);
         crate::boot::span("resumed.renderer_spawned",_bt); let _bt=Instant::now();
-        // Boot step 3: do NOT initialize libmpv here. The renderer is ready,
-        // so request the first true liquid-glass frame immediately and let
-        // `spawn_mpv_init` run on a background thread after that frame is
-        // presented (with a timed fallback in `about_to_wait` if the first
-        // redraw is somehow never delivered, e.g. a fully occluded window).
-        let av_opts = MpvAvOptions {
-            audio_passthrough: self.config.audio_passthrough,
-            audio_exclusive: self.config.audio_exclusive,
-            hdr_compute_peak: self.config.hdr_compute_peak,
-            hdr_output: gpu.hdr_active,
-        };
-        self.mpv_spawn_params = Some(MpvSpawnParams {
-            vendor_id: gpu.adapter_info.vendor,
-            device_id: gpu.adapter_info.device,
-            zero_copy_capable: gpu.zero_copy_capable,
-            av_opts,
-        });
-        // mpv spawn fallback is armed in `on_renderer_ready` (after the
-        // first frame), not here: the 700ms timer must not fire while
-        // pipelines are still compiling on the background thread.
         crate::boot::span("resumed.mpv_deferred",_bt);
 
         self.window = Some(window);

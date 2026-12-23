@@ -627,14 +627,14 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             clamp(center * inv_scr, vec2<f32>(0.01), vec2<f32>(0.99)),
             2.5
         ).rgb;
-        let under_luma = select(select(0.15, 0.85, u_glob.light_mode > 0.5), dot(under_rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722)), under_a > 0.35);
+        let under_luma = mix(mix(0.15, 0.85, f32(u_glob.light_mode > 0.5)), dot(under_rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722)), f32(under_a > 0.35)); // nested select() breaks DXC
         icon_cov = icon_alpha * 0.96;
         let dark_ink = smoothstep(0.45, 0.62, under_luma);
         let adaptive_icon_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.11), dark_ink);
         glass_rgb = mix(glass_rgb, adaptive_icon_rgb, icon_alpha * 0.96);
     }
 
-    let candy_self_floor = select(0.02, select(0.20, 0.24, u_glob.light_mode > 0.5), is_candy > 0.5);
+    let candy_self_floor = mix(0.02, mix(0.20, 0.24, f32(u_glob.light_mode > 0.5)), f32(is_candy > 0.5)); // nested select() breaks DXC
     let self_a = clamp(
         max(select(0.02, 0.03, u_glob.light_mode > 0.5), candy_self_floor)
         + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.45) * select(0.28, 0.34, min(in.rect.z, in.rect.w) > 220.0 * dpi)

@@ -37,6 +37,15 @@ Source: "..\target\release\liquid-player.exe"; DestDir: "{app}"; Flags: ignoreve
 Source: "..\target\release\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\liquid-player.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "..\assets\demo_aurora.mp4"; DestDir: "{app}\assets"; Flags: ignoreversion
+; Optional DXC: signed Microsoft dxcompiler.dll+dxil.dll beside the exe enable
+; wgpu Dynamic DXC (faster WGSL->DXIL). skipifsourcedoesntexist keeps packaging
+; green when vendor\dxc is empty; runtime falls back to Auto/FXC without them.
+; Source/version/hash/signature pinned in vendor\dxc\README.md.
+Source: "..\vendor\dxc\dxcompiler.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\vendor\dxc\dxil.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\vendor\dxc\LICENSE-MS.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\vendor\dxc\LICENSE-LLVM.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\vendor\dxc\LICENCE-MIT.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\liquid-player.ico"

@@ -165,7 +165,7 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
         0.52
     );
     let spec_col = select(disp_rgb, mix(disp_rgb, candy_pastel, 0.55), is_candy);
-    let bright_damp = select(select(0.88, 0.60, is_candy), select(0.62, 0.46, is_candy), is_light);
+    let bright_damp = mix(mix(0.88, 0.60, f32(is_candy)), mix(0.62, 0.46, f32(is_candy)), f32(is_light)); // nested select() breaks DXC, see HANDOFF
     let spec_a = clamp(
         fresnel_rim * (0.08 + dir_spec * 0.46 + opp_caustic * 0.24 + mouse_prox * (0.14 + hover * 0.28)) * bright_damp,
         0.0,

@@ -196,6 +196,9 @@ pub struct GpuContext {
     pub adapter_info: AdapterInfo,
     pub backend_label: &'static str,
     pub zero_copy_capable: bool,
+    /// True when DX12 pipelines compile through DXC (dynamic/static).
+    /// Lets the app rebuild on FXC if DXC pipeline compilation fails.
+    pub dxc_active: bool,
     pub hdr_active: bool,
     pub transparent_active: bool,
     pub targets: OffscreenTargets,
@@ -219,6 +222,7 @@ impl GpuContext {
 
         crate::boot::mark("gpu.enter");
         let mut chosen = None;
+        let mut dxc_active = false;
         for (backend_flag, label) in candidates {
             let mut inst_desc = InstanceDescriptor::new_with_display_handle(Box::new(
                 event_loop.owned_display_handle(),
@@ -239,6 +243,14 @@ impl GpuContext {
                 // back to FXC. `WGPU_DX12_COMPILER` still overrides.
                 inst_desc.backend_options.dx12.shader_compiler =
                     probe_dx12_compiler().with_env();
+                dxc_active = matches!(
+                    inst_desc.backend_options.dx12.shader_compiler,
+                    Dx12Compiler::DynamicDxc { .. } | Dx12Compiler::StaticDxc
+                );
+                log::info!(
+                    "DX12 shader compiler final: {:?} (dxc_active={dxc_active})",
+                    inst_desc.backend_options.dx12.shader_compiler
+                );
             }
 
             let _bt=std::time::Instant::now();
@@ -290,7 +302,7 @@ impl GpuContext {
                         info.device_type,
                         zc
                     );
-                    chosen = Some((instance, surface, adapter, device, queue, info, label, zc));
+                    chosen = Some((instance, surface, adapter, device, queue, info, label, zc, backend_flag == Backends::DX12 && dxc_active));
                     break;
                 }
             }
@@ -305,6 +317,7 @@ impl GpuContext {
             adapter_info,
             backend_label,
             zero_copy_capable,
+            dxc_active,
         ) = chosen.ok_or_else(|| {
             "No compatible Vulkan, DX12, or OpenGL graphics adapter found".to_string()
         })?;
@@ -387,6 +400,7 @@ impl GpuContext {
             adapter_info,
             backend_label,
             zero_copy_capable,
+            dxc_active,
             hdr_active,
             transparent_active,
             targets,
