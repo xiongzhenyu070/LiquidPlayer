@@ -238,6 +238,7 @@ pub struct LiquidPlayerApp {
     renderer_loading: bool,
     renderer_ready_at: Option<Instant>,
     pending_focus_on_show: bool,
+    pending_folders: Vec<PathBuf>,
     mpv_state: MpvState,
     pending_ops: PendingMpvOps,
     mpv_spawn_params: Option<MpvSpawnParams>,
@@ -364,6 +365,7 @@ impl LiquidPlayerApp {
             renderer_loading: false,
             renderer_ready_at: None,
             pending_focus_on_show: false,
+            pending_folders: Vec::new(),
             mpv_state: MpvState::NotStarted,
             pending_ops: PendingMpvOps::default(),
             mpv_spawn_params: None,
@@ -407,6 +409,22 @@ impl LiquidPlayerApp {
         if !start_files.is_empty() {
             self.open_files_and_play(&start_files);
             crate::boot::mark("renderer_async.open_startup_files");
+        }
+        // Boundary: single-instance / picker events that arrived
+        // before resumed (or before the renderer mounted) get their
+        // folder import, title and focus applied now, exactly once.
+        let folders = std::mem::take(&mut self.pending_folders);
+        for folder in &folders {
+            if let Some(idx) = self.library.add_folder_shallow(folder) {
+                self.anim.select_carousel(idx, self.library.items.len());
+            }
+        }
+        if self.pending_focus_on_show && start_files.is_empty() {
+            if let Some(ref w) = self.window {
+                if self.anim.page == AppPage::Home {
+                    w.set_title("LiquidPlayer");
+                }
+            }
         }
         crate::boot::mark("renderer_async.request_redraw_first");
         // A hidden Win32 window may never receive RedrawRequested, so
@@ -486,6 +504,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             UserEvent::RendererReady(renderer) => {
                 self.on_renderer_ready(renderer);
             }
+            UserEvent::RendererFailed(err) => {
+                // Never leave an invisible zombie: if pipeline
+                // compilation panics (e.g. an incompatible side-by-side
+                // dxcompiler.dll), log loudly and exit cleanly.
+                log::error!("Renderer initialization failed: {err}");
+                self.renderer_loading = false;
+                _event_loop.exit();
+            }
             UserEvent::MpvReady(engine) => {
                 self.on_mpv_ready(engine);
             }
@@ -493,6 +519,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 self.on_mpv_failed(err);
             }
             UserEvent::FolderPicked(folder) => {
+                if self.renderer.is_none() {
+                    self.pending_folders.push(folder);
+                    self.pending_focus_on_show = true;
+                    return;
+                }
                 if let Some(idx) = self.library.add_folder_shallow(&folder) {
                     self.anim.select_carousel(idx, self.library.items.len());
                     let msg = if crate::i18n::is_en() {
@@ -589,7 +620,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         let spawned = std::thread::Builder::new()
             .name("renderer-init".into())
             .spawn(move || {
-                let renderer = LiquidRenderer::new_parts(
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    LiquidRenderer::new_parts(
                     device,
                     queue,
                     target_format,
@@ -598,12 +630,25 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     locale,
                     Some(font_wake),
                     theme,
-                );
-                if ready_proxy
-                    .send_event(UserEvent::RendererReady(Box::new(renderer)))
-                    .is_err()
-                {
-                    log::info!("renderer-init: app closed during init, renderer dropped");
+                    )
+                }));
+                match result {
+                    Ok(renderer) => {
+                        if ready_proxy
+                            .send_event(UserEvent::RendererReady(Box::new(renderer)))
+                            .is_err()
+                        {
+                            log::info!("renderer-init: app closed during init, renderer dropped");
+                        }
+                    }
+                    Err(payload) => {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "unknown panic".to_string());
+                        let _ = ready_proxy.send_event(UserEvent::RendererFailed(msg));
+                    }
                 }
             });
         if let Err(e) = spawned {

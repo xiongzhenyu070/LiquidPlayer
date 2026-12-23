@@ -655,12 +655,21 @@ impl LiquidPlayerApp {
     }
 
     pub(super) fn apply_av_options_or_queue(&mut self) {
+        // Unified HDR truth: the live swapchain state (`gpu.hdr_active`),
+        // not the restart-required config toggle. Before the GPU exists
+        // (pre-resumed) fall back to config; the queued av_dirty replay
+        // in on_mpv_ready re-applies with the real gpu value.
+        let hdr_output = self
+            .gpu
+            .as_ref()
+            .map(|g| g.hdr_active)
+            .unwrap_or(self.config.hdr_output);
         if let Some(ref mpv) = self.mpv {
             mpv.apply_av_options(MpvAvOptions {
                 audio_passthrough: self.config.audio_passthrough,
                 audio_exclusive: self.config.audio_exclusive,
                 hdr_compute_peak: self.config.hdr_compute_peak,
-                hdr_output: self.config.hdr_output,
+                hdr_output,
             });
         } else if self.mpv_loading() {
             self.pending_ops.av_dirty = true;

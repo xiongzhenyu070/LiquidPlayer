@@ -28,6 +28,7 @@ pub enum UserEvent {
     /// the background thread; mount it and present the first frame before
     /// the hidden window is shown.
     RendererReady(Box<liquid_glass::LiquidRenderer>),
+    RendererFailed(String),
 }
 
 impl std::fmt::Debug for UserEvent {
@@ -42,6 +43,7 @@ impl std::fmt::Debug for UserEvent {
             UserEvent::MpvReady(_) => write!(f, "MpvReady(..)"),
             UserEvent::MpvFailed(err) => f.debug_tuple("MpvFailed").field(err).finish(),
             UserEvent::RendererReady(_) => write!(f, "RendererReady(..)"),
+            UserEvent::RendererFailed(err) => f.debug_tuple("RendererFailed").field(err).finish(),
         }
     }
 }
