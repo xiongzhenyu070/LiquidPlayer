@@ -235,6 +235,9 @@ pub struct LiquidPlayerApp {
     /// applied before show, renderer compiled on a background thread,
     /// window shown only after the first true glass frame presents.
     window_shown: bool,
+    /// winit Occluded state: Home flow pauses while fully covered /
+    /// minimized so Poll never busy-spins on an invisible surface.
+    window_occluded: bool,
     renderer_loading: bool,
     renderer_ready_at: Option<Instant>,
     pending_focus_on_show: bool,
@@ -362,6 +365,7 @@ impl LiquidPlayerApp {
             last_ui: None,
             event_proxy,
             window_shown: false,
+            window_occluded: false,
             renderer_loading: false,
             renderer_ready_at: None,
             pending_focus_on_show: false,
@@ -708,6 +712,15 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 self.persist_volume_if_needed();
                 self.library.save();
                 event_loop.exit();
+            }
+
+            WindowEvent::Occluded(occluded) => {
+                self.window_occluded = occluded;
+                if !occluded {
+                    if let Some(ref w) = self.window {
+                        w.request_redraw();
+                    }
+                }
             }
 
             WindowEvent::Resized(new_size) => {
@@ -1255,6 +1268,29 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
         }
 
+        // Home flow (user decision: smoothest first, no power saving,
+        // no artificial frame cap): while Home is shown and not
+        // occluded/minimized, redraw every frame so the time-driven
+        // ambient aurora + acrylic light field actually flow. The
+        // swapchain is AutoVsync/Fifo, so this runs at panel rate
+        // (e.g. 120Hz) without tearing. Playing page is excluded:
+        // video frames drive redraws there, flow must not steal it.
+        let home_flow = self.window_shown
+            && !self.window_occluded
+            && !self.closing
+            && self.renderer.is_some()
+            && self.anim.page == AppPage::Home
+            && self
+                .window
+                .as_ref()
+                .map(|w| !w.is_minimized().unwrap_or(false))
+                .unwrap_or(false);
+        if home_flow {
+            if let Some(ref w) = self.window {
+                w.request_redraw();
+            }
+        }
+
         if let Some(limit_ms) = self.smoke_exit_after_ms {
             let deadline = self.boot_instant + Duration::from_millis(limit_ms);
             if now >= deadline {
@@ -1280,6 +1316,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     self.library.save();
                 }
                 event_loop.exit();
+            } else if home_flow {
+                event_loop.set_control_flow(ControlFlow::Poll);
             } else {
                 let target = match wake_at {
                     Some(t) if t < deadline => t,
@@ -1287,6 +1325,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 };
                 event_loop.set_control_flow(ControlFlow::WaitUntil(target));
             }
+        } else if home_flow {
+            event_loop.set_control_flow(ControlFlow::Poll);
         } else if let Some(t) = wake_at {
             event_loop.set_control_flow(ControlFlow::WaitUntil(t));
         } else {

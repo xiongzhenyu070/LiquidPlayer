@@ -8,7 +8,7 @@ struct AmbientUniforms {
     video_rect: vec4<f32>,      // [x, y, w, h] in pixels
     primary_color: vec4<f32>,   // [r, g, b, ambient_intensity]
     secondary_color: vec4<f32>, // [r, g, b, video_corner_radius]
-    extra: vec4<f32>,           // [light_mode, 0, 0, 0]
+    extra: vec4<f32>,           // [light_mode, transparent, theme_mode (0 native, 1 candy), 0]
 };
 
 @group(0) @binding(0) var video_tex: texture_2d<f32>;
@@ -91,13 +91,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (u_amb.mode < 0.5) {
         let aspect = u_amb.screen_size.x / max(u_amb.screen_size.y, 1.0);
         let p = vec2<f32>((in.uv.x - 0.5) * aspect, in.uv.y - 0.5);
-        let t = u_amb.time * 0.35;
+        let t = u_amb.time * 0.50;
 
         let is_light = step(0.5, u_amb.extra.x);
         let base_dark = mix(vec3<f32>(0.035, 0.041, 0.062), vec3<f32>(0.905, 0.925, 0.960), is_light);
-        let c1 = u_amb.primary_color.rgb;
-        let c2 = u_amb.secondary_color.rgb;
-        let c3 = mix(c1, c2, 0.5) * vec3<f32>(0.85, 1.05, 1.15);
+        let is_candy = u_amb.extra.z > 0.5;
+        let pal1 = select(vec3<f32>(0.36, 0.58, 0.92), vec3<f32>(0.40, 0.72, 0.98), is_candy);
+        let pal2 = select(vec3<f32>(0.62, 0.76, 0.96), vec3<f32>(0.94, 0.58, 0.88), is_candy);
+        let pal3 = select(vec3<f32>(0.48, 0.68, 0.90), vec3<f32>(0.52, 0.92, 0.84), is_candy);
+        let c1 = mix(u_amb.primary_color.rgb, pal1, 0.62);
+        let c2 = mix(u_amb.secondary_color.rgb, pal2, 0.62);
+        let c3 = mix(mix(c1, c2, 0.5) * vec3<f32>(0.85, 1.05, 1.15), pal3, 0.55);
 
         let orb1 = vec2<f32>(sin(t * 0.8) * 0.34, cos(t * 0.65) * 0.22 - 0.06);
         let orb2 = vec2<f32>(cos(t * 0.55 + 1.4) * -0.38, sin(t * 0.72 + 0.8) * 0.24 + 0.08);

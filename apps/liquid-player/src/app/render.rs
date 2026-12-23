@@ -763,7 +763,12 @@ impl LiquidPlayerApp {
                                     || el + Duration::from_millis(420) >= lim
                             })
                             .unwrap_or(false));
-                let keep_animating = spinner_active
+                // Home flow: continuous full-rate redraw on Home so
+                // ambient/acrylic light fields move; Playing excluded.
+                let keep_animating = (self.anim.page == AppPage::Home
+                    && self.window_shown
+                    && !self.window_occluded)
+                    || spinner_active
                     || renderer.font_backfill_active()
                     || spring_active
                     || preview_fading

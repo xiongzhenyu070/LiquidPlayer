@@ -1319,7 +1319,16 @@ impl LiquidRenderer {
                 scene.secondary_color[2],
                 scene.video_corner_radius,
             ],
-            extra: [light_mode, if ctx.transparent_active { 1.0 } else { 0.0 }, 0.0, 0.0],
+            // extra.z = theme_mode (0 native blue-white flow, 1 candy flow)
+            extra: [
+                light_mode,
+                if ctx.transparent_active { 1.0 } else { 0.0 },
+                match scene.theme {
+                    GlassTheme::LiquidNative => 0.0,
+                    GlassTheme::Candy => 1.0,
+                },
+                0.0,
+            ],
         };
         ctx.queue
             .write_buffer(&self.ambient_uniform_buf, 0, bytemuck::bytes_of(&amb_u));
@@ -1704,7 +1713,14 @@ impl LiquidRenderer {
                 let lr_scene = liquid_bridge::build_liquid_scene(scene, scene.panels, [sw_w as f32, sw_h as f32]);
                 if !scene.is_video_mode && ctx.transparent_active {
                     let is_light = if scene.color_scheme == ColorScheme::Light { 1.0_f32 } else { 0.0_f32 };
-                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), scene.time, if scene.is_home { 1.0 } else { 0.0 }];
+                    // bridge.w packs is_home (bit0) + theme (bit1: 2.0 = candy)
+                    // so prepare/merge can pick flow colours by theme.
+                    let bridge_w = if scene.is_home { 1.0 } else { 0.0 }
+                        + match scene.theme {
+                            GlassTheme::LiquidNative => 0.0,
+                            GlassTheme::Candy => 2.0,
+                        };
+                    let bridge_u: [f32; 4] = [is_light, scene.glass_opacity.clamp(0.0, 1.0), scene.time, bridge_w];
                     ctx.queue.write_buffer(&self.acrylic_bridge_buf, 0, bytemuck::bytes_of(&bridge_u));
                     {
                         let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {

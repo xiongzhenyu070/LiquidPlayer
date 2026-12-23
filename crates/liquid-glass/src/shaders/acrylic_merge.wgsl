@@ -1,7 +1,7 @@
 @group(0) @binding(0) var m_scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var m_content_srgb: texture_2d<f32>;
 @group(0) @binding(2) var m_glass_srgb: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time, w = is_home
+@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time, w = is_home + 2*is_candy
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -51,7 +51,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // residual alpha (e.g. right after returning from playback) gets
     // amplified into a visible ghost. Playing (audio stage / chrome
     // over content) keeps the sensitive ramp.
-    let is_home = u_bridge.w > 0.5;
+    let is_home = (u_bridge.w - floor(u_bridge.w * 0.5) * 2.0) > 0.5;
     let content_presence = select(
         smoothstep(0.10, 0.55, s.a),
         smoothstep(0.38, 0.88, s.a),

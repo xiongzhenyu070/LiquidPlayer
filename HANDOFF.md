@@ -1,3 +1,7 @@
+## 2026-12-24 | Muse | `ai/muse/boot-optimize` home full-rate flow
+- **改动**：主页可见且非播放页时持续满帧重绘（about_to_wait Poll+request_redraw，render keep_animating 同步续帧；Occluded/最小化停，播放页不抢；swapchain AutoVsync/Fifo 即面板率上限、无人工限帧）。主题进光场 uniform：ambient extra.z=theme、acrylic bridge.w 打包 is_home+2*is_candy（merge 解包）；ambient 极光原生蓝白/糖果冰蓝薄荷樱花紫与封面色 62% 混，acrylic_prepare 光球改 Lissajous 漂移+对角 sheen、糖果分支冰蓝/樱花/薄荷，原生蓝白/钴蓝紫青；幅度克制、深色底保持深（merge 主页空玻璃 0.25 强度未动）。
+- **验证**：cargo check --workspace 绿（1 个既有 font_boot warning），release 绿；主页 smoke 9s：shown_first_present 3335ms、rendered_frames=791（144Hz 面板，流光满帧实证）。
+- **遗留**：未合并 main、未 push；糖果主题真机截图待性能收尾步一并验。
 ## 2026-12-23 | Muse | `ai/muse/boot-optimize` acrylic ghost fix
 - **改动**：统一 `go_home()` 回主页路径（按钮/Tab/Esc）清 `active_play_idx`、`live_video_colors`、预览候选并抑制刚播项立即再预览，标题钉回 LiquidPlayer；新增 `has_live_video` 状态门控 ambient/zero-copy/预览卡；renderer `clear_live_video` 连 CPU 上传纹理一起清（不只 zero-copy ring）；预览卡 rect+scissor 裁剪（带单测）；`acrylic_merge` 用 bridge.w 区分主页（smoothstep 0.38–0.88）/播放页（0.10–0.55）阈值；主页 ambient 0.42 不拉高（预览时 0.48）。附 `LIQUID_DEMO_HOME_CYCLES` 程序化回归钩子。
 - **验证**：check/test/release 全绿；播放↔主页 5 循环日志每轮 title="LiquidPlayer"、active=None、has_live=false；主页截图无残影；同一视频 shown 2818/2808/3049ms、首视频帧 3540/3293/3543ms。
