@@ -1,4 +1,4 @@
-use super::{LiquidPlayerApp, ThemeSweepAnim};
+use super::{LiquidPlayerApp, MpvState, ThemeSweepAnim};
 use crate::library::{
     is_media_file, is_subtitle_file, MediaKind, AUDIO_EXTENSIONS, SUBTITLE_EXTENSIONS,
     VIDEO_EXTENSIONS,
@@ -6,6 +6,7 @@ use crate::library::{
 use crate::ui::{fmt_time, AppPage, WidgetId};
 use crate::UserEvent;
 use liquid_glass::{ColorScheme, GlassTheme, SweepKind};
+use mpv_bridge::{MpvAvOptions, MpvEngine};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -92,22 +93,22 @@ impl LiquidPlayerApp {
             self.anim.vinyl_spin_vel.set_target(0.0);
         }
 
-        if let Some(ref mpv) = self.mpv {
-            let resume = if self.config.resume_playback && item.resume_sec > 2.0 {
-                Some(item.resume_sec)
-            } else {
-                None
-            };
-            if let Err(e) = mpv.load_file(&item.path, resume) {
-                log::error!("Failed to play {}: {e}", item.path.display());
-                self.anim.show_toast(crate::i18n::tr("无法打开该媒体文件", "Failed to open media file"));
-            } else if let Some(sec) = resume {
-                self.anim.show_toast(if crate::i18n::is_en() {
-                    format!("Resumed from {}", fmt_time(sec))
-                } else {
-                    format!("已从 {} 续播", fmt_time(sec))
-                });
-            }
+        if self.mpv.is_some() {
+            self.load_item_now(&item);
+        } else if self.mpv_state == MpvState::Failed {
+            self.anim
+                .show_toast(crate::i18n::tr("未找到 libmpv-2.dll", "libmpv-2.dll not found"));
+        } else {
+            // Engine still initializing: queue the play request. The page
+            // already switched to Playing, so the first frame shows the real
+            // glass UI plus the loading spinner; `on_mpv_ready` performs the
+            // actual loadfile and playback starts seamlessly.
+            self.pending_ops.play_idx = Some(idx);
+            self.pending_ops.seek_ratio = None;
+            self.pending_ops.seek_rel_sec = 0.0;
+            self.pending_ops.audio_cycles = 0;
+            self.pending_ops.sub_cycles = 0;
+            crate::boot::mark("playback.play_queued_mpv_loading");
         }
         if let Some(ref w) = self.window {
             w.set_title(&format!("{} — LiquidPlayer", item.title));
@@ -146,6 +147,8 @@ impl LiquidPlayerApp {
                     let _ = mpv.add_external_subtitle(sub);
                 }
                 self.anim.show_toast(crate::i18n::tr("已挂载外挂字幕", "Subtitle loaded"));
+            } else if self.mpv_state != MpvState::Failed {
+                self.pending_ops.subtitles.extend(pending_subs);
             }
         }
     }
@@ -307,6 +310,9 @@ impl LiquidPlayerApp {
             if let Some(ref mpv) = self.mpv {
                 self.config.saved_volume = mpv.state_snapshot().volume;
                 self.config.save();
+            } else if let Some(vol) = self.pending_ops.volume {
+                self.config.saved_volume = vol;
+                self.config.save();
             }
         }
     }
@@ -341,6 +347,277 @@ impl LiquidPlayerApp {
                     self.library.update_progress(&path, st.time_pos, st.duration);
                 }
             }
+        }
+    }
+
+
+    // ---- Boot step 3: asynchronous libmpv initialization ----
+
+    pub(super) fn mpv_loading(&self) -> bool {
+        matches!(self.mpv_state, MpvState::NotStarted | MpvState::Loading)
+    }
+
+    /// Start libmpv initialization on a background thread. Called after the
+    /// first frame is presented (or from the `about_to_wait` fallback).
+    /// Idempotent; safe to call when the window is already closing.
+    pub(super) fn spawn_mpv_init(&mut self) {
+        if self.mpv_state != MpvState::NotStarted {
+            return;
+        }
+        let Some(params) = self.mpv_spawn_params.take() else {
+            return;
+        };
+        self.mpv_spawn_fallback_at = None;
+        self.mpv_state = MpvState::Loading;
+        crate::boot::mark("mpv_async.spawn");
+        let proxy = self.event_proxy.clone();
+        let wake_proxy = self.event_proxy.clone();
+        let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = wake_proxy.send_event(UserEvent::VideoFrameReady);
+        });
+        let spawned = std::thread::Builder::new()
+            .name("mpv-init".into())
+            .spawn(move || {
+                let result = MpvEngine::new_with_gpu(
+                    params.vendor_id,
+                    params.device_id,
+                    params.zero_copy_capable,
+                    params.av_opts,
+                    Some(wake_cb),
+                );
+                // If the app closed while initializing, the event loop is
+                // gone, `send_event` fails, and the engine is dropped here
+                // on this thread (joining its workers) instead of leaking.
+                match result {
+                    Ok(engine) => {
+                        if proxy.send_event(UserEvent::MpvReady(Box::new(engine))).is_err() {
+                            log::info!("mpv-init: app closed during init, engine dropped");
+                        }
+                    }
+                    Err(err) => {
+                        let _ = proxy.send_event(UserEvent::MpvFailed(err));
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log::error!("mpv-init: failed to spawn thread: {e}");
+            self.on_mpv_failed(format!("spawn mpv-init thread: {e}"));
+        }
+    }
+
+    pub(super) fn on_mpv_ready(&mut self, engine: Box<MpvEngine>) {
+        if self.closing {
+            log::info!("mpv-init: ready after close requested, dropping engine");
+            drop(engine);
+            return;
+        }
+        crate::boot::mark("mpv_async.ready_mounted");
+        let zero_copy = engine.is_zero_copy();
+        self.mpv = Some(*engine);
+        self.mpv_state = MpvState::Ready;
+        let ops = std::mem::take(&mut self.pending_ops);
+
+        if let Some(ref mpv) = self.mpv {
+            // Volume: explicit user adjustment while loading wins, then the
+            // remembered volume from the previous session.
+            if let Some(vol) = ops.volume {
+                mpv.set_volume(vol);
+            } else if self.config.remember_volume {
+                mpv.set_volume(self.config.saved_volume);
+            }
+            if ops.muted == Some(true) {
+                mpv.toggle_mute();
+            }
+            if let Some(speed) = ops.speed {
+                mpv.set_speed(speed);
+            }
+            if ops.av_dirty {
+                mpv.apply_av_options(MpvAvOptions {
+                    audio_passthrough: self.config.audio_passthrough,
+                    audio_exclusive: self.config.audio_exclusive,
+                    hdr_compute_peak: self.config.hdr_compute_peak,
+                    hdr_output: self.gpu.as_ref().map(|g| g.hdr_active).unwrap_or(false),
+                });
+            }
+        }
+
+        // Queued playback: only load if the user is still on the Playing
+        // page for that exact item (they may have gone back Home meanwhile).
+        let mut loaded = false;
+        if let Some(idx) = ops.play_idx {
+            if self.anim.page == AppPage::Playing && self.active_play_idx == Some(idx) {
+                if let Some(item) = self.library.items.get(idx).cloned() {
+                    self.load_item_now(&item);
+                    loaded = true;
+                }
+            } else {
+                log::info!("mpv-init: queued play for idx {idx} superseded, skipping load");
+            }
+        }
+        if loaded {
+            if let Some(ref mpv) = self.mpv {
+                for sub in &ops.subtitles {
+                    let _ = mpv.add_external_subtitle(sub);
+                }
+                if ops.paused == Some(true) {
+                    mpv.toggle_pause();
+                }
+                if ops.seek_rel_sec.abs() > 0.01 {
+                    mpv.seek_relative(ops.seek_rel_sec);
+                }
+                for _ in 0..ops.audio_cycles {
+                    mpv.cycle_audio_track();
+                }
+                for _ in 0..ops.sub_cycles {
+                    mpv.cycle_subtitle_track();
+                }
+            }
+            // Seek-by-ratio needs the duration; keep it queued for the
+            // render loop to apply as soon as mpv reports one.
+            self.pending_ops.seek_ratio = ops.seek_ratio;
+        } else if !ops.subtitles.is_empty() && self.anim.page == AppPage::Playing {
+            if let Some(ref mpv) = self.mpv {
+                for sub in &ops.subtitles {
+                    let _ = mpv.add_external_subtitle(sub);
+                }
+            }
+        }
+
+        if !loaded {
+            self.anim.show_toast(if zero_copy {
+                crate::i18n::tr("硬件解码已就绪", "Hardware decoding ready").to_string()
+            } else {
+                crate::i18n::tr("液态玻璃播放器已就绪", "LiquidPlayer ready").to_string()
+            });
+        }
+        if let Some(ref w) = self.window {
+            w.request_redraw();
+        }
+    }
+
+    pub(super) fn on_mpv_failed(&mut self, err: String) {
+        crate::boot::mark("mpv_async.failed");
+        log::error!("libmpv initialization error: {err}");
+        self.mpv_state = MpvState::Failed;
+        self.pending_ops = Default::default();
+        if !self.closing {
+            self.anim
+                .show_toast(crate::i18n::tr("未找到 libmpv-2.dll", "libmpv-2.dll not found"));
+        }
+        if let Some(ref w) = self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn load_item_now(&mut self, item: &crate::library::MediaItem) {
+        let Some(ref mpv) = self.mpv else {
+            return;
+        };
+        let resume = if self.config.resume_playback && item.resume_sec > 2.0 {
+            Some(item.resume_sec)
+        } else {
+            None
+        };
+        if let Err(e) = mpv.load_file(&item.path, resume) {
+            log::error!("Failed to play {}: {e}", item.path.display());
+            self.anim
+                .show_toast(crate::i18n::tr("无法打开该媒体文件", "Failed to open media file"));
+        } else if let Some(sec) = resume {
+            self.anim.show_toast(if crate::i18n::is_en() {
+                format!("Resumed from {}", fmt_time(sec))
+            } else {
+                format!("已从 {} 续播", fmt_time(sec))
+            });
+        }
+    }
+
+    /// Cancel queued playback intent (user went back Home before the engine
+    /// was ready). Volume/mute/speed preferences are kept.
+    pub(super) fn cancel_pending_play(&mut self) {
+        self.pending_ops.play_idx = None;
+        self.pending_ops.subtitles.clear();
+        self.pending_ops.paused = None;
+        self.pending_ops.seek_ratio = None;
+        self.pending_ops.seek_rel_sec = 0.0;
+        self.pending_ops.audio_cycles = 0;
+        self.pending_ops.sub_cycles = 0;
+    }
+
+    pub(super) fn toggle_pause_ui(&mut self) {
+        if let Some(ref mpv) = self.mpv {
+            mpv.toggle_pause();
+        } else if self.mpv_loading() {
+            let next = !self.pending_ops.paused.unwrap_or(false);
+            self.pending_ops.paused = Some(next);
+            self.anim.show_toast(if next {
+                crate::i18n::tr("已暂停（引擎加载中）", "Paused (engine loading)")
+            } else {
+                crate::i18n::tr("继续播放（引擎加载中）", "Resuming (engine loading)")
+            });
+        }
+    }
+
+    pub(super) fn seek_relative_ui(&mut self, delta_sec: f64) {
+        if let Some(ref mpv) = self.mpv {
+            mpv.seek_relative(delta_sec);
+        } else if self.mpv_loading() {
+            self.pending_ops.seek_rel_sec += delta_sec;
+        } else {
+            return;
+        }
+        self.anim.show_toast(if delta_sec < 0.0 {
+            crate::i18n::tr("快退 5 秒", "Back 5s")
+        } else {
+            crate::i18n::tr("快进 5 秒", "Forward 5s")
+        });
+    }
+
+    fn current_volume_ui(&self) -> f64 {
+        if let Some(ref mpv) = self.mpv {
+            mpv.state_snapshot().volume
+        } else if let Some(vol) = self.pending_ops.volume {
+            vol
+        } else if self.config.remember_volume {
+            self.config.saved_volume
+        } else {
+            100.0
+        }
+    }
+
+    pub(super) fn set_volume_ui(&mut self, vol: f64) {
+        let vol = vol.clamp(0.0, 130.0);
+        if let Some(ref mpv) = self.mpv {
+            mpv.set_volume(vol);
+        } else if self.mpv_loading() {
+            self.pending_ops.volume = Some(vol);
+        } else {
+            return;
+        }
+        if self.config.remember_volume {
+            self.config.saved_volume = vol;
+        }
+    }
+
+    pub(super) fn adjust_volume_ui(&mut self, delta: f64) {
+        let next = (self.current_volume_ui() + delta).clamp(0.0, 130.0);
+        self.set_volume_ui(next);
+        self.anim.show_toast(if crate::i18n::is_en() {
+            format!("Volume {next:.0}%")
+        } else {
+            format!("音量 {next:.0}%")
+        });
+    }
+
+    pub(super) fn apply_av_options_or_queue(&mut self) {
+        if let Some(ref mpv) = self.mpv {
+            mpv.apply_av_options(MpvAvOptions {
+                audio_passthrough: self.config.audio_passthrough,
+                audio_exclusive: self.config.audio_exclusive,
+                hdr_compute_peak: self.config.hdr_compute_peak,
+                hdr_output: self.config.hdr_output,
+            });
+        } else if self.mpv_loading() {
+            self.pending_ops.av_dirty = true;
         }
     }
 

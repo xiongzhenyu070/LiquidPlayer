@@ -152,6 +152,39 @@ impl PreviewState {
     }
 }
 
+/// Boot step 3: libmpv lifecycle. The engine initializes on a background
+/// thread after the first true liquid-glass frame; user operations issued
+/// while `Loading` are queued in `PendingMpvOps` and replayed on ready.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MpvState {
+    NotStarted,
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Default)]
+pub(super) struct PendingMpvOps {
+    pub(super) play_idx: Option<usize>,
+    pub(super) subtitles: Vec<PathBuf>,
+    pub(super) volume: Option<f64>,
+    pub(super) muted: Option<bool>,
+    pub(super) speed: Option<f64>,
+    pub(super) paused: Option<bool>,
+    pub(super) seek_ratio: Option<f64>,
+    pub(super) seek_rel_sec: f64,
+    pub(super) audio_cycles: u32,
+    pub(super) sub_cycles: u32,
+    pub(super) av_dirty: bool,
+}
+
+pub(super) struct MpvSpawnParams {
+    pub(super) vendor_id: u32,
+    pub(super) device_id: u32,
+    pub(super) zero_copy_capable: bool,
+    pub(super) av_opts: MpvAvOptions,
+}
+
 pub struct LiquidPlayerApp {
     startup_files: Vec<PathBuf>,
     smoke_exit_after_ms: Option<u64>,
@@ -191,6 +224,12 @@ pub struct LiquidPlayerApp {
     last_ui: Option<BuiltUi>,
     event_proxy: EventLoopProxy<UserEvent>,
 
+    mpv_state: MpvState,
+    pending_ops: PendingMpvOps,
+    mpv_spawn_params: Option<MpvSpawnParams>,
+    mpv_spawn_fallback_at: Option<Instant>,
+    closing: bool,
+    boot_first_video_frame_marked: bool,
     // Note: `mpv` drops before `renderer`/`gpu` and `gpu` drops before `window`!
     mpv: Option<MpvEngine>,
     renderer: Option<LiquidRenderer>,
@@ -300,6 +339,12 @@ impl LiquidPlayerApp {
             glass_opacity_bar_rect: None,
             last_ui: None,
             event_proxy,
+            mpv_state: MpvState::NotStarted,
+            pending_ops: PendingMpvOps::default(),
+            mpv_spawn_params: None,
+            mpv_spawn_fallback_at: None,
+            closing: false,
+            boot_first_video_frame_marked: false,
             mpv: None,
             renderer: None,
             gpu: None,
@@ -328,6 +373,12 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
+            }
+            UserEvent::MpvReady(engine) => {
+                self.on_mpv_ready(engine);
+            }
+            UserEvent::MpvFailed(err) => {
+                self.on_mpv_failed(err);
             }
             UserEvent::FolderPicked(folder) => {
                 if let Some(idx) = self.library.add_folder_shallow(&folder) {
@@ -399,45 +450,25 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
         let renderer = LiquidRenderer::new(&gpu, locale, Some(font_wake));
         crate::boot::span("resumed.renderer_total",_bt); let _bt=Instant::now();
-        let proxy = self.event_proxy.clone();
-        let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = proxy.send_event(UserEvent::VideoFrameReady);
-        });
+        // Boot step 3: do NOT initialize libmpv here. The renderer is ready,
+        // so request the first true liquid-glass frame immediately and let
+        // `spawn_mpv_init` run on a background thread after that frame is
+        // presented (with a timed fallback in `about_to_wait` if the first
+        // redraw is somehow never delivered, e.g. a fully occluded window).
         let av_opts = MpvAvOptions {
             audio_passthrough: self.config.audio_passthrough,
             audio_exclusive: self.config.audio_exclusive,
             hdr_compute_peak: self.config.hdr_compute_peak,
             hdr_output: gpu.hdr_active,
         };
-        let mpv = match MpvEngine::new_with_gpu(
-            gpu.adapter_info.vendor,
-            gpu.adapter_info.device,
-            gpu.zero_copy_capable,
+        self.mpv_spawn_params = Some(MpvSpawnParams {
+            vendor_id: gpu.adapter_info.vendor,
+            device_id: gpu.adapter_info.device,
+            zero_copy_capable: gpu.zero_copy_capable,
             av_opts,
-            Some(wake_cb),
-        ) {
-            Ok(engine) => Some(engine),
-            Err(err) => {
-                log::error!("libmpv initialization error: {err}");
-                self.anim.show_toast(crate::i18n::tr("未找到 libmpv-2.dll", "libmpv-2.dll not found"));
-                None
-            }
-        };
-
-        crate::boot::span("resumed.mpv_engine_total",_bt); let _bt=Instant::now();
-        let toast_msg = if mpv.as_ref().map(|m| m.is_zero_copy()).unwrap_or(false) {
-            crate::i18n::tr("硬件解码已就绪", "Hardware decoding ready").to_string()
-        } else {
-            crate::i18n::tr("液态玻璃播放器已就绪", "LiquidPlayer ready").to_string()
-        };
-        self.anim.show_toast(toast_msg);
-
-        if self.config.remember_volume {
-            if let Some(ref m) = mpv {
-                m.set_volume(self.config.saved_volume);
-            }
-        }
-        crate::boot::span("resumed.toast_volume",_bt); let _bt=Instant::now();
+        });
+        self.mpv_spawn_fallback_at = Some(Instant::now() + Duration::from_millis(700));
+        crate::boot::span("resumed.mpv_deferred",_bt); let _bt=Instant::now();
         crate::window_fx::apply_window_rounding(&window, 16.0);
         crate::boot::span("resumed.dwm_rounding",_bt); let _bt=Instant::now();
         crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
@@ -448,7 +479,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
-        self.mpv = mpv;
+        self.mpv = None;
 
         crate::boot::span("resumed.total_before_startup_files",_bt_all);
         let start_files = std::mem::take(&mut self.startup_files);
@@ -467,6 +498,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
     ) {
         match event {
             WindowEvent::CloseRequested => {
+                self.closing = true;
                 self.stop_preview();
                 self.save_current_progress();
                 self.persist_volume_if_needed();
@@ -803,18 +835,8 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                             }
                         }
                     }
-                } else if let Some(ref mpv) = self.mpv {
-                    let cur_v = mpv.state_snapshot().volume;
-                    let next_v = (cur_v + (steps as f64) * 5.0).clamp(0.0, 130.0);
-                    mpv.set_volume(next_v);
-                    if self.config.remember_volume {
-                        self.config.saved_volume = next_v;
-                    }
-                    self.anim.show_toast(if crate::i18n::is_en() {
-                        format!("Volume {:.0}%", next_v)
-                    } else {
-                        format!("音量 {:.0}%", next_v)
-                    });
+                } else if self.anim.page == AppPage::Playing {
+                    self.adjust_volume_ui((steps as f64) * 5.0);
                 }
 
                 if let Some(ref w) = self.window {
@@ -841,9 +863,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     }
                     KeyCode::Space => {
                         if self.anim.page == AppPage::Playing {
-                            if let Some(ref mpv) = self.mpv {
-                                mpv.toggle_pause();
-                            }
+                            self.toggle_pause_ui();
                         } else {
                             let idx = self.anim.selected_idx;
                             self.play_library_index(idx);
@@ -908,10 +928,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     }
                     KeyCode::ArrowLeft => {
                         if self.anim.page == AppPage::Playing {
-                            if let Some(ref mpv) = self.mpv {
-                                mpv.seek_relative(-5.0);
-                                self.anim.show_toast(crate::i18n::tr("快退 5 秒", "Back 5s"));
-                            }
+                            self.seek_relative_ui(-5.0);
                         } else if self.anim.selected_idx > 0 {
                             self.anim.select_carousel(
                                 self.anim.selected_idx - 1,
@@ -921,10 +938,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     }
                     KeyCode::ArrowRight => {
                         if self.anim.page == AppPage::Playing {
-                            if let Some(ref mpv) = self.mpv {
-                                mpv.seek_relative(5.0);
-                                self.anim.show_toast(crate::i18n::tr("快进 5 秒", "Forward 5s"));
-                            }
+                            self.seek_relative_ui(5.0);
                         } else {
                             let n = self.library.items.len();
                             if self.anim.selected_idx + 1 < n {
@@ -933,32 +947,10 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                         }
                     }
                     KeyCode::ArrowUp => {
-                        if let Some(ref mpv) = self.mpv {
-                            let v = (mpv.state_snapshot().volume + 5.0).clamp(0.0, 130.0);
-                            mpv.set_volume(v);
-                            if self.config.remember_volume {
-                                self.config.saved_volume = v;
-                            }
-                            self.anim.show_toast(if crate::i18n::is_en() {
-                                format!("Volume {:.0}%", v)
-                            } else {
-                                format!("音量 {:.0}%", v)
-                            });
-                        }
+                        self.adjust_volume_ui(5.0);
                     }
                     KeyCode::ArrowDown => {
-                        if let Some(ref mpv) = self.mpv {
-                            let v = (mpv.state_snapshot().volume - 5.0).clamp(0.0, 130.0);
-                            mpv.set_volume(v);
-                            if self.config.remember_volume {
-                                self.config.saved_volume = v;
-                            }
-                            self.anim.show_toast(if crate::i18n::is_en() {
-                                format!("Volume {:.0}%", v)
-                            } else {
-                                format!("音量 {:.0}%", v)
-                            });
-                        }
+                        self.adjust_volume_ui(-5.0);
                     }
                     _ => {}
                 }
@@ -980,7 +972,15 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         let now = Instant::now();
         let preview_pending =
             self.preview.candidate_idx.is_some() || self.preview.active_idx.is_some();
+        if self.mpv_state == MpvState::NotStarted {
+            if let Some(at) = self.mpv_spawn_fallback_at {
+                if now >= at {
+                    self.spawn_mpv_init();
+                }
+            }
+        }
         let need_tick = self.anim.page == AppPage::Playing
+            || self.mpv_state == MpvState::Loading
             || self.library.pending_thumb_count() > 0
             || preview_pending
             || self
@@ -999,6 +999,17 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
             } else {
                 wake_at = Some(resize_due);
+            }
+        }
+
+        if self.mpv_state == MpvState::NotStarted {
+            if let Some(at) = self.mpv_spawn_fallback_at {
+                if at > now {
+                    wake_at = Some(match wake_at {
+                        Some(w) if w < at => w,
+                        _ => at,
+                    });
+                }
             }
         }
 

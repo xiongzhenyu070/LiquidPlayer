@@ -1,3 +1,7 @@
+## 2026-12-23 | Muse | `ai/muse/boot-optimize` step 3
+- **改动**：mpv 异步初始化——渲染器就绪立刻 request_redraw 出真液态玻璃首帧，首帧呈现后后台线程初始化 libmpv、经 UserEvent::MpvReady 挂回；带文件拉起先出真界面+玻璃转圈、就绪无缝 loadfile。未就绪操作排队（播放/字幕/音量/静音/倍速/暂停/seek/音轨/字幕轨/AV 设置），回主页取消排队播放，关窗后到达的引擎直接 drop 不挂回。附小修：first_video_frame_zero_copy 一次性标记。
+- **验证**：cargo check/test --workspace 全绿，release 同一视频冷1热2：首帧 present 冷 2737ms / 热 2836、2971ms，mpv 就绪挂回 2935 / 3051、3259ms，首个 zero-copy 视频帧 3577 / 3426、3614ms，mpv_frame_gen=733 正常播放（基线热首帧 present 3109/3298ms、首视频帧 3384/3764ms）。
+- **遗留**：liquid_rust 管线编译仍占首帧大头（step 1 处理 DXC/懒管线）；未合并 main、未 push。
 ## 2026-12-23 | Muse | `ai/muse/boot-optimize` step 2
 - **改动**：字体定向加载——SystemParametersInfoW 取系统 UI 字体面名、注册表 Fonts 表解析文件，只加载该家族进空 fontdb；完整字库后台线程扫描、首帧后按帧预算增量合并并清文本缓存重排；定向失败回退同步全扫。不打包字体、不写死盘符/字体名。
 - **验证**：cargo check/test --workspace 全绿，release 同一视频冷1热2：request_redraw 冷 4627ms / 热 3279、3456ms（基线冷 15266 / 热 2962、3169；冷为编译后首跑、系统缓存未清）；字体定向加载 2.5-5.4ms，后台合并 256 faces 完成，中文 UI 家族 Microsoft YaHei UI。

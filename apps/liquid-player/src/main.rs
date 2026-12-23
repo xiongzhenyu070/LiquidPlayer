@@ -16,12 +16,29 @@ use std::io::Write;
 use std::path::PathBuf;
 use winit::event_loop::EventLoop;
 
-#[derive(Debug, Clone)]
 pub enum UserEvent {
     VideoFrameReady,
     Tick,
     FilesPicked(Vec<PathBuf>),
     FolderPicked(PathBuf),
+    /// Boot step 3: libmpv finished initializing on the background thread.
+    MpvReady(Box<mpv_bridge::MpvEngine>),
+    MpvFailed(String),
+}
+
+impl std::fmt::Debug for UserEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UserEvent::VideoFrameReady => write!(f, "VideoFrameReady"),
+            UserEvent::Tick => write!(f, "Tick"),
+            UserEvent::FilesPicked(files) => f.debug_tuple("FilesPicked").field(files).finish(),
+            UserEvent::FolderPicked(folder) => {
+                f.debug_tuple("FolderPicked").field(folder).finish()
+            }
+            UserEvent::MpvReady(_) => write!(f, "MpvReady(..)"),
+            UserEvent::MpvFailed(err) => f.debug_tuple("MpvFailed").field(err).finish(),
+        }
+    }
 }
 
 struct CliArgs {

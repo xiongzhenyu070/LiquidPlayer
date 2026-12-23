@@ -1,8 +1,10 @@
-use super::LiquidPlayerApp;
+use super::{LiquidPlayerApp, MpvState};
 use super::ThemeSweepAnim;
 use crate::library::MediaKind;
 use crate::ui::{build_ui_frame, AppPage, HomeStyle, WidgetId};
-use liquid_glass::{ColorScheme, FrameScene, GlassTheme, SweepKind};
+use liquid_glass::{
+    ColorScheme, FrameScene, GlassPanel, GlassTheme, Rect, SweepKind, TextLabel, UiLayer,
+};
 use mpv_bridge::align_up;
 use mpv_bridge::d3d11_interop::SharedPixelFormat;
 use std::time::{Duration, Instant};
@@ -160,6 +162,14 @@ impl LiquidPlayerApp {
                             }
                         }
                     } else if self.anim.page == AppPage::Playing {
+                        if let Some(ratio) = self.pending_ops.seek_ratio {
+                            if snap.duration > 0.1 {
+                                if let Some(ref mpv) = self.mpv {
+                                    mpv.seek_absolute(ratio * snap.duration);
+                                }
+                                self.pending_ops.seek_ratio = None;
+                            }
+                        }
                         if let Some(cur_sz) = self.window.as_ref().map(|w| w.inner_size()) {
                             self.sync_zero_copy_ring(cur_sz.width, cur_sz.height);
                         }
@@ -195,6 +205,7 @@ impl LiquidPlayerApp {
                             self.demo_preview_pin = None;
                         }
                         let candidate = if self.config.preview_enabled
+                            && self.pending_ops.play_idx.is_none()
                             && !self.anim.settings_open
                             && !self.anim.drawer_open
                             && !self.anim.dragging_carousel
@@ -396,7 +407,10 @@ impl LiquidPlayerApp {
                                     renderer.set_zero_copy_video_ring(gpu, arr);
                                     self.zero_copy_dims = dims;
                                 }
-                                if !self.has_active_zero_copy_frame { crate::boot::mark("render.first_video_frame_zero_copy"); }
+                                if !self.boot_first_video_frame_marked {
+                                    self.boot_first_video_frame_marked = true;
+                                    crate::boot::mark("render.first_video_frame_zero_copy");
+                                }
                                 self.has_active_zero_copy_frame = true;
                                 zero_copy_mode = true;
                                 renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
@@ -544,7 +558,7 @@ impl LiquidPlayerApp {
                     None
                 };
 
-                let built = build_ui_frame(
+                let mut built = build_ui_frame(
                     sz.width as f32,
                     sz.height as f32,
                     dpi,
@@ -556,6 +570,80 @@ impl LiquidPlayerApp {
                     self.active_play_idx,
                     preview_video_idx,
                 );
+
+
+                // Boot step 3: while libmpv initializes in the background and
+                // a play request is queued, show a liquid-glass loading
+                // spinner (orbiting glass dots + label) over the real UI.
+                let spinner_active = self.mpv_state == MpvState::Loading
+                    && self.anim.page == AppPage::Playing
+                    && self.pending_ops.play_idx.is_some();
+                if spinner_active {
+                    let s = dpi.clamp(1.0, 2.5);
+                    let pal = crate::ui::theme_palette(self.anim.theme, self.anim.color_scheme);
+                    let panel_w = 252.0 * s;
+                    let panel_h = 72.0 * s;
+                    let panel_x = (sz.width as f32 - panel_w) * 0.5;
+                    let panel_y = (sz.height as f32 - panel_h) * 0.5;
+                    let mut panel =
+                        GlassPanel::capsule(Rect::new(panel_x, panel_y, panel_w, panel_h), panel_h * 0.5);
+                    panel.layer = UiLayer::Overlay;
+                    panel.opacity = 0.96;
+                    panel.ior_strength = 1.2;
+                    panel.glow = pal.hud_glow + 0.10 + 0.05 * (elapsed * 3.2).sin();
+                    panel.tint_rgba = pal.hud_toast;
+                    panel.shadow = 0.35;
+                    built.panels.push(panel);
+                    // Eight orbiting glass dots, alpha trailing the rotation.
+                    let cx = panel_x + 42.0 * s;
+                    let cy = panel_y + panel_h * 0.5;
+                    let orbit_r = 15.0 * s;
+                    let dot_d = 7.0 * s;
+                    for i in 0..8 {
+                        let phase = (i as f32) / 8.0;
+                        let ang = elapsed * 5.2 + phase * std::f32::consts::TAU;
+                        let trail = ((elapsed * 1.6 + phase) % 1.0).powf(1.6);
+                        let mut dot = GlassPanel::capsule(
+                            Rect::new(
+                                cx + ang.cos() * orbit_r - dot_d * 0.5,
+                                cy + ang.sin() * orbit_r - dot_d * 0.5,
+                                dot_d,
+                                dot_d,
+                            ),
+                            dot_d * 0.5,
+                        );
+                        dot.layer = UiLayer::Overlay;
+                        dot.opacity = 0.18 + 0.82 * trail;
+                        dot.glow = pal.accent_glow + 0.35 * trail;
+                        dot.tint_rgba = pal.accent_pill;
+                        dot.shadow = 0.0;
+                        built.panels.push(dot);
+                    }
+                    let dots = ".".repeat(((elapsed * 2.4) as usize % 3) + 1);
+                    built.labels.push(TextLabel {
+                        layer: UiLayer::Overlay,
+                        text: if crate::i18n::is_en() {
+                            format!("Loading playback engine{dots}")
+                        } else {
+                            format!("正在加载播放引擎{dots}")
+                        },
+                        x: panel_x + 74.0 * s,
+                        y: panel_y + panel_h * 0.5 - 11.0 * s,
+                        max_w: panel_w - 86.0 * s,
+                        max_h: 24.0 * s,
+                        font_size: 14.5 * s,
+                        line_height: 20.0 * s,
+                        color: [
+                            pal.text_primary[0],
+                            pal.text_primary[1],
+                            pal.text_primary[2],
+                            245,
+                        ],
+                        bold: true,
+                        centered: false,
+                        clip_bounds: None,
+                    });
+                }
 
                 self.seek_bar_rect = built
                     .hits
@@ -634,7 +722,8 @@ impl LiquidPlayerApp {
                                     || el + Duration::from_millis(420) >= lim
                             })
                             .unwrap_or(false));
-                let keep_animating = renderer.font_backfill_active()
+                let keep_animating = spinner_active
+                    || renderer.font_backfill_active()
                     || spring_active
                     || preview_fading
                     || self.anim.dragging_switch.is_some()
@@ -643,6 +732,12 @@ impl LiquidPlayerApp {
                     || !self.anim.vinyl_spin_vel.is_settled(1e-3);
                 if keep_animating {
                     win.request_redraw();
+                }
+                // Boot step 3: first true glass frame is on screen; now let
+                // libmpv initialize in the background without competing with
+                // pipeline compilation / first-frame rendering.
+                if self.rendered_frames == 1 {
+                    self.spawn_mpv_init();
                 }
     }
 }

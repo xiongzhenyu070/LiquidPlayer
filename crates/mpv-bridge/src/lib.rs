@@ -57,6 +57,16 @@ pub struct MpvEngine {
     event_thread: Option<JoinHandle<()>>,
 }
 
+// SAFETY: `MpvEngine` is created on a background init thread and then moved
+// to the UI thread exactly once (boot step 3). The only non-Send field is
+// `wake_raw_ptr`, which points into the heap allocation owned by the
+// `Arc<WakeSignal>` stored in this same struct; moving the struct does not
+// move that allocation, and the render-update callback only dereferences it
+// while the engine (and therefore the Arc) is alive. All other fields are
+// Send (raw mpv pointers are already wrapped in Send/Sync newtypes, and
+// libmpv handles are documented as usable from multiple threads).
+unsafe impl Send for MpvEngine {}
+
 impl MpvEngine {
     #[allow(dead_code)]
     pub fn new() -> Result<Self, String> {

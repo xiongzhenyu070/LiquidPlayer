@@ -1,7 +1,6 @@
 use super::{LiquidPlayerApp, SPEED_PRESETS};
 use crate::ui::{probe_media_details, AppPage, HomeStyle, WidgetId};
 use liquid_glass::hit_test_resize_border;
-use mpv_bridge::MpvAvOptions;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, ResizeDirection};
 
@@ -81,6 +80,8 @@ impl LiquidPlayerApp {
                 if self.config.remember_volume {
                     if let Some(ref mpv) = self.mpv {
                         self.config.saved_volume = mpv.state_snapshot().volume;
+                    } else if let Some(vol) = self.pending_ops.volume {
+                        self.config.saved_volume = vol;
                     }
                 }
                 self.config.save();
@@ -115,14 +116,7 @@ impl LiquidPlayerApp {
             WidgetId::SetTogglePassthrough => {
                 self.config.audio_passthrough = !self.config.audio_passthrough;
                 self.config.save();
-                if let Some(ref mpv) = self.mpv {
-                    mpv.apply_av_options(MpvAvOptions {
-                        audio_passthrough: self.config.audio_passthrough,
-                        audio_exclusive: self.config.audio_exclusive,
-                        hdr_compute_peak: self.config.hdr_compute_peak,
-                        hdr_output: self.config.hdr_output,
-                    });
-                }
+                self.apply_av_options_or_queue();
                 self.anim.show_toast(if self.config.audio_passthrough {
                     crate::i18n::tr("已开启：音频源码直通", "Audio passthrough enabled")
                 } else {
@@ -132,14 +126,7 @@ impl LiquidPlayerApp {
             WidgetId::SetToggleExclusive => {
                 self.config.audio_exclusive = !self.config.audio_exclusive;
                 self.config.save();
-                if let Some(ref mpv) = self.mpv {
-                    mpv.apply_av_options(MpvAvOptions {
-                        audio_passthrough: self.config.audio_passthrough,
-                        audio_exclusive: self.config.audio_exclusive,
-                        hdr_compute_peak: self.config.hdr_compute_peak,
-                        hdr_output: self.config.hdr_output,
-                    });
-                }
+                self.apply_av_options_or_queue();
                 self.anim.show_toast(if self.config.audio_exclusive {
                     crate::i18n::tr("已开启：WASAPI 独占音频", "WASAPI exclusive enabled")
                 } else {
@@ -149,14 +136,7 @@ impl LiquidPlayerApp {
             WidgetId::SetToggleHdrPeak => {
                 self.config.hdr_compute_peak = !self.config.hdr_compute_peak;
                 self.config.save();
-                if let Some(ref mpv) = self.mpv {
-                    mpv.apply_av_options(MpvAvOptions {
-                        audio_passthrough: self.config.audio_passthrough,
-                        audio_exclusive: self.config.audio_exclusive,
-                        hdr_compute_peak: self.config.hdr_compute_peak,
-                        hdr_output: self.config.hdr_output,
-                    });
-                }
+                self.apply_av_options_or_queue();
                 self.anim.show_toast(if self.config.hdr_compute_peak {
                     crate::i18n::tr("已开启：HDR 动态峰值计算", "HDR dynamic peak enabled")
                 } else {
@@ -173,6 +153,7 @@ impl LiquidPlayerApp {
                 });
             }
             WidgetId::TopBackHome => {
+                self.cancel_pending_play();
                 self.save_current_progress();
                 if let Some(ref mpv) = self.mpv {
                     mpv.stop_to_home();
@@ -273,6 +254,7 @@ impl LiquidPlayerApp {
                 }
             }
             WidgetId::WinClose => {
+                self.closing = true;
                 self.save_current_progress();
                 self.persist_volume_if_needed();
                 self.library.save();
@@ -296,9 +278,7 @@ impl LiquidPlayerApp {
                 self.play_library_index(idx);
             }
             WidgetId::PlayToggle => {
-                if let Some(ref mpv) = self.mpv {
-                    mpv.toggle_pause();
-                }
+                self.toggle_pause_ui();
             }
             WidgetId::PrevTrack => {
                 self.play_adjacent(-1);
@@ -315,17 +295,33 @@ impl LiquidPlayerApp {
                     } else {
                         crate::i18n::tr("取消静音", "Unmuted")
                     });
+                } else if self.mpv_loading() {
+                    let next = !self.pending_ops.muted.unwrap_or(false);
+                    self.pending_ops.muted = Some(next);
+                    self.anim.show_toast(if next {
+                        crate::i18n::tr("已静音", "Muted")
+                    } else {
+                        crate::i18n::tr("取消静音", "Unmuted")
+                    });
                 }
             }
             WidgetId::SpeedCycle => {
-                if let Some(ref mpv) = self.mpv {
-                    let cur = mpv.state_snapshot().speed;
+                if self.mpv.is_some() || self.mpv_loading() {
+                    let cur = if let Some(ref mpv) = self.mpv {
+                        mpv.state_snapshot().speed
+                    } else {
+                        self.pending_ops.speed.unwrap_or(1.0)
+                    };
                     let pos = SPEED_PRESETS
                         .iter()
                         .position(|&x| (x - cur).abs() < 0.08)
                         .unwrap_or(2);
                     let next_sp = SPEED_PRESETS[(pos + 1) % SPEED_PRESETS.len()];
-                    mpv.set_speed(next_sp);
+                    if let Some(ref mpv) = self.mpv {
+                        mpv.set_speed(next_sp);
+                    } else {
+                        self.pending_ops.speed = Some(next_sp);
+                    }
                     self.anim.show_toast(if crate::i18n::is_en() {
                         format!("Speed {next_sp}x")
                     } else {
@@ -334,7 +330,13 @@ impl LiquidPlayerApp {
                 }
             }
             WidgetId::AudioTrackCycle => {
-                if let Some(ref mpv) = self.mpv {
+                if self.mpv.is_none() && self.mpv_loading() {
+                    self.pending_ops.audio_cycles += 1;
+                    self.anim.show_toast(crate::i18n::tr(
+                        "音轨切换已排队（引擎加载中）",
+                        "Audio switch queued (engine loading)",
+                    ));
+                } else if let Some(ref mpv) = self.mpv {
                     let aid = mpv.cycle_audio_track();
                     let label = match aid.as_str() {
                         "默认" => crate::i18n::tr("默认", "Default").to_string(),
@@ -350,7 +352,13 @@ impl LiquidPlayerApp {
                 }
             }
             WidgetId::SubTrackCycle => {
-                if let Some(ref mpv) = self.mpv {
+                if self.mpv.is_none() && self.mpv_loading() {
+                    self.pending_ops.sub_cycles += 1;
+                    self.anim.show_toast(crate::i18n::tr(
+                        "字幕切换已排队（引擎加载中）",
+                        "Subtitle switch queued (engine loading)",
+                    ));
+                } else if let Some(ref mpv) = self.mpv {
                     let sid = mpv.cycle_subtitle_track();
                     let label = match sid.as_str() {
                         "默认" => crate::i18n::tr("默认", "Default").to_string(),
@@ -434,7 +442,11 @@ impl LiquidPlayerApp {
                 let dur = mpv.state_snapshot().duration;
                 if dur > 0.1 {
                     mpv.seek_absolute((ratio as f64) * dur);
+                } else if self.mpv_loading() {
+                    self.pending_ops.seek_ratio = Some(ratio as f64);
                 }
+            } else if self.mpv_loading() {
+                self.pending_ops.seek_ratio = Some(ratio as f64);
             }
         }
     }
@@ -444,11 +456,26 @@ impl LiquidPlayerApp {
             return;
         };
         let ratio = ((self.mouse_pos[0] - r.x) / r.w.max(1.0)).clamp(0.0, 1.0);
-        if let Some(ref mpv) = self.mpv {
-            let old_ratio = (mpv.state_snapshot().volume / 100.0) as f32;
-            self.anim.vol_vel_x = (self.anim.vol_vel_x * 0.5 + (ratio - old_ratio) * 14.0).clamp(-1.0, 1.0);
-            let vol = (ratio as f64) * 100.0;
-            mpv.set_volume(vol);
+        let old_vol = if let Some(ref mpv) = self.mpv {
+            Some(mpv.state_snapshot().volume)
+        } else if self.mpv_loading() {
+            Some(
+                self.pending_ops
+                    .volume
+                    .unwrap_or(if self.config.remember_volume {
+                        self.config.saved_volume
+                    } else {
+                        100.0
+                    }),
+            )
+        } else {
+            None
+        };
+        if let Some(old_vol) = old_vol {
+            let old_ratio = (old_vol / 100.0) as f32;
+            self.anim.vol_vel_x =
+                (self.anim.vol_vel_x * 0.5 + (ratio - old_ratio) * 14.0).clamp(-1.0, 1.0);
+            self.set_volume_ui((ratio as f64) * 100.0);
         }
     }
 
