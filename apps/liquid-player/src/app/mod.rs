@@ -492,6 +492,10 @@ impl LiquidPlayerApp {
         });
         let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
         let theme = self.anim.theme;
+        // Pipeline tiering input: Home first screen needs card pipelines
+        // on frame one; a file launch defers them to idle prewarm.
+        let first_screen_home =
+            self.startup_files.is_empty() && self.anim.page == AppPage::Home;
         let device = gpu.device.clone();
         let queue = gpu.queue.clone();
         let target_format = gpu.config.format;
@@ -503,11 +507,20 @@ impl LiquidPlayerApp {
         let spawned = std::thread::Builder::new()
             .name("renderer-init".into())
             .spawn(move || {
-                // Capture wgpu validation errors (e.g. DXC rejecting a
-                // pipeline) as a value instead of relying only on the
-                // fatal-panic path, so RendererFailed/FXC rebuild gets
-                // the real error text.
-                let error_scope = device.clone().push_error_scope(wgpu::ErrorFilter::Validation);
+                // Error scope is initialization-only (never in the
+                // render hot path): capture wgpu validation errors
+                // (e.g. DXC rejecting a pipeline) as a value instead of
+                // relying only on the fatal-panic path, so
+                // RendererFailed/FXC rebuild gets the real error text.
+                // LIQUID_WGPU_ERROR_SCOPE=off disables it for A/B timing.
+                let error_scope = if std::env::var("LIQUID_WGPU_ERROR_SCOPE")
+                    .map(|v| v.eq_ignore_ascii_case("off"))
+                    .unwrap_or(false)
+                {
+                    None
+                } else {
+                    Some(device.clone().push_error_scope(wgpu::ErrorFilter::Validation))
+                };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     LiquidRenderer::new_parts(
                     device,
@@ -518,9 +531,11 @@ impl LiquidPlayerApp {
                     locale,
                     Some(font_wake),
                     theme,
+                    first_screen_home,
                     )
                 }));
-                let scope_error = pollster::block_on(error_scope.pop());
+                let scope_error = error_scope
+                    .and_then(|scope| pollster::block_on(scope.pop()));
                 match (result, scope_error) {
                     (Ok(_renderer), Some(err)) => {
                         let _ = ready_proxy.send_event(UserEvent::RendererFailed(format!(
@@ -548,7 +563,7 @@ impl LiquidPlayerApp {
         if let Err(e) = spawned {
             log::error!("renderer-init: failed to spawn thread: {e}");
             self.renderer_loading = false;
-            let renderer = LiquidRenderer::new(gpu, locale, None, theme);
+            let renderer = LiquidRenderer::new(gpu, locale, None, theme, first_screen_home);
             self.renderer = Some(renderer);
             self.renderer_ready_at = Some(Instant::now());
         }
@@ -798,11 +813,18 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
 
             WindowEvent::Resized(new_size) => {
-                if let (Some(ref mut gpu), Some(ref mut renderer)) =
-                    (&mut self.gpu, &mut self.renderer)
-                {
-                    gpu.resize(new_size.width, new_size.height);
-                    renderer.notify_resized(gpu);
+                // Zero-size (minimized) events never configure the
+                // surface; a resize landing while pipelines compile
+                // still updates the GPU context so the mounted
+                // renderer binds current-size targets.
+                if new_size.width > 0 && new_size.height > 0 {
+                    if let Some(ref mut gpu) = self.gpu {
+                        if gpu.resize(new_size.width, new_size.height) {
+                            if let Some(ref mut renderer) = self.renderer {
+                                renderer.notify_resized(gpu);
+                            }
+                        }
+                    }
                 }
                 if self.anim.page == AppPage::Playing {
                     if self.zero_copy_dims == (0, 0) {
@@ -1280,6 +1302,19 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
             }
         }
+        // Deferred font scan, Home-only fallback: with no video launch
+        // there is no first-video trigger, so start it after a long
+        // shown idle (8s) instead of competing with startup. A video
+        // launch starts it in render.rs right after first video present.
+        if self.window_shown && self.anim.page == AppPage::Home {
+            if let Some(at) = self.renderer_ready_at {
+                if now.duration_since(at) >= Duration::from_secs(8) {
+                    if let Some(ref mut renderer) = self.renderer {
+                        renderer.start_font_backfill("home_idle_8s");
+                    }
+                }
+            }
+        }
         let need_tick = self.renderer_loading
             || !self.window_shown
             || (self.demo_home_cycles > 0 && self.demo_cycles_done < self.demo_home_cycles)
@@ -1290,7 +1325,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             || self
                 .renderer
                 .as_ref()
-                .map(|r| r.font_backfill_pending())
+                .map(|r| r.font_backfill_pending() || r.deferred_prewarm_pending())
                 .unwrap_or(false);
         let tick_ms = if preview_pending || !self.window_shown { 100 } else { 250 };
         let mut wake_at: Option<Instant> = None;

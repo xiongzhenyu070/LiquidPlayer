@@ -8,7 +8,12 @@
 //! The full system font library is then scanned on a background thread and
 //! merged in incrementally after the first frame, so rare glyphs / emoji /
 //! fallback families appear without blocking startup. Any failure along the
-//! targeted path falls back to the original synchronous `load_system_fonts()`.
+//! targeted path never falls back to a synchronous full scan unless the
+//! operator explicitly asks for it (`LIQUID_FONT_FULL_SCAN=blocking`, kept
+//! only as an A/B timing baseline). By default the full library scan is
+//! deferred until after the first video frame (or a long Home idle) and
+//! then runs on a below-normal-priority thread, so it cannot compete with
+//! pipeline compilation, the first glass frame, or mpv startup.
 
 use glyphon::fontdb::{Database, Source};
 use glyphon::FontSystem;
@@ -28,13 +33,47 @@ const PREFERRED_FAMILIES: [&str; 5] = [
     "SimHei",
 ];
 
+/// When (if ever) the full system font library is enumerated.
+/// `LIQUID_FONT_FULL_SCAN=deferred|immediate|blocking|off`; default
+/// `deferred` (no full scan on the startup path at all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FontScanMode {
+    /// Targeted UI font only at boot; full scan after first video frame.
+    Deferred,
+    /// Old behaviour: background full scan spawned during renderer init.
+    Immediate,
+    /// Synchronous full scan during renderer init (A/B baseline only).
+    Blocking,
+    /// Targeted UI font only, never enumerate the full library.
+    Off,
+}
+
+impl FontScanMode {
+    pub(super) fn from_env() -> Self {
+        match std::env::var("LIQUID_FONT_FULL_SCAN") {
+            Ok(v) => Self::parse(&v),
+            Err(_) => Self::Deferred,
+        }
+    }
+    pub(super) fn parse(v: &str) -> Self {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "immediate" | "background" => Self::Immediate,
+            "blocking" | "sync" | "full" => Self::Blocking,
+            "off" | "none" | "never" => Self::Off,
+            _ => Self::Deferred,
+        }
+    }
+}
+
 pub(super) struct FontBoot {
     pub(super) font_system: FontSystem,
     pub(super) family_name: Option<String>,
     /// Receives the full list of system font files once the background scan
-    /// finishes. `None` when the synchronous fallback already loaded
-    /// everything (or the background thread could not be spawned).
+    /// finishes. `None` in deferred mode until the renderer starts the
+    /// scan after the first video frame.
     pub(super) backfill_rx: Option<Receiver<Vec<PathBuf>>>,
+    /// True when a deferred full scan still has to be started.
+    pub(super) backfill_deferred: bool,
     pub(super) ui_face: Option<String>,
 }
 
@@ -78,34 +117,75 @@ pub(super) fn build_font_system(
     locale: &str,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> FontBoot {
+    let mode = FontScanMode::from_env();
+    crate::boot::mark(&format!("renderer.font_scan_mode_{mode:?}").to_lowercase());
     let mut db = Database::new();
     let mut ui_face: Option<String> = None;
-    let mut targeted_ok = false;
 
-    #[cfg(target_os = "windows")]
-    {
-        ui_face = windows_impl::system_ui_face_name();
-        if let Some(face) = ui_face.as_deref() {
-            let files = windows_impl::registry_font_files(face);
-            log::info!(
-                "Font boot: system UI face {face:?}, {} targeted font file(s)",
-                files.len()
-            );
-            for file in &files {
-                if let Err(e) = db.load_font_file(file) {
-                    log::warn!("Font boot: failed to load {}: {e}", file.display());
+    if mode == FontScanMode::Blocking {
+        // A/B baseline only: this is the ~seconds cold cost the targeted
+        // path exists to avoid. Never the default.
+        let started = std::time::Instant::now();
+        log::warn!("Font boot: LIQUID_FONT_FULL_SCAN=blocking, synchronous full scan");
+        db.load_system_fonts();
+        crate::boot::span("renderer.font_full_scan_blocking", started);
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            ui_face = windows_impl::system_ui_face_name();
+            // Minimal default UI font: DirectWrite resolves the OS UI
+            // family to its file(s) through the shared system font cache
+            // (no enumeration of the library by us); the registry Fonts
+            // table is the fallback, then preferred CJK families.
+            let mut candidates: Vec<String> = Vec::new();
+            if let Some(face) = &ui_face {
+                candidates.push(face.clone());
+            }
+            for cand in PREFERRED_FAMILIES {
+                if !candidates.iter().any(|c| c.eq_ignore_ascii_case(cand)) {
+                    candidates.push(cand.to_string());
                 }
             }
-            targeted_ok = !db.is_empty();
+            for face in &candidates {
+                let started = std::time::Instant::now();
+                let (files, resolver) = match windows_impl::directwrite_font_files(face) {
+                    files if !files.is_empty() => (files, "directwrite"),
+                    _ => (windows_impl::registry_font_files(face), "registry"),
+                };
+                if files.is_empty() {
+                    continue;
+                }
+                let mut loaded = 0usize;
+                for file in &files {
+                    match db.load_font_file(file) {
+                        Ok(()) => loaded += 1,
+                        Err(e) => {
+                            log::warn!("Font boot: failed to load {}: {e}", file.display())
+                        }
+                    }
+                }
+                crate::boot::span(
+                    &format!("renderer.font_targeted_{resolver}"),
+                    started,
+                );
+                log::info!(
+                    "Font boot: {resolver} resolved {face:?} to {} file(s), {loaded} loaded in {:?}",
+                    files.len(),
+                    started.elapsed()
+                );
+                if !db.is_empty() {
+                    break;
+                }
+            }
         }
-    }
-
-    if !targeted_ok {
-        // Targeted path unavailable (non-Windows, registry miss, unreadable
-        // files): keep the original behaviour and load everything now.
-        log::warn!("Font boot: targeted load unavailable, falling back to full system scan");
-        db.load_system_fonts();
-        targeted_ok = false;
+        if db.is_empty() {
+            // No synchronous full scan here: the deferred background scan
+            // (after first video / Home idle) fills the library in, and
+            // first-frame glass does not wait on font enumeration.
+            log::error!(
+                "Font boot: targeted UI font load found nothing; text waits for deferred backfill"
+            );
+        }
     }
 
     if let Some(face) = ui_face.as_deref() {
@@ -113,33 +193,43 @@ pub(super) fn build_font_system(
     }
     let family_name = select_family(&db, ui_face.as_deref());
     log::info!(
-        "Font boot: {} face(s) ready for first frame, family {:?}",
+        "Font boot: mode={mode:?} {} face(s) ready for first frame, family {:?}",
         db.len(),
         family_name
     );
     let font_system = FontSystem::new_with_locale_and_db(locale.to_string(), db);
 
-    let backfill_rx = if targeted_ok {
-        spawn_backfill_scan(wake)
-    } else {
-        None
+    let (backfill_rx, backfill_deferred) = match mode {
+        FontScanMode::Immediate => (spawn_backfill_scan(wake), false),
+        FontScanMode::Deferred => (None, true),
+        FontScanMode::Blocking | FontScanMode::Off => (None, false),
     };
 
     FontBoot {
         font_system,
         family_name,
         backfill_rx,
+        backfill_deferred,
         ui_face,
     }
 }
-
-fn spawn_backfill_scan(
+pub(super) fn spawn_backfill_scan(
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> Option<Receiver<Vec<PathBuf>>> {
     let (tx, rx) = std::sync::mpsc::channel::<Vec<PathBuf>>();
     let spawned = std::thread::Builder::new()
         .name("font-backfill".into())
         .spawn(move || {
+            // Below-normal priority: enumeration must yield to video
+            // decode/render even though it starts after the first frame.
+            #[cfg(target_os = "windows")]
+            unsafe {
+                use windows::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                };
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            crate::boot::mark("renderer.font_backfill_scan_start");
             let started = std::time::Instant::now();
             let mut db = Database::new();
             db.load_system_fonts();
@@ -164,6 +254,7 @@ fn spawn_backfill_scan(
                 db.len(),
                 started.elapsed()
             );
+            crate::boot::span("renderer.font_backfill_scan", started);
             // If the app already closed, the receiver is gone and this
             // simply drops the result; the thread then exits on its own.
             let _ = tx.send(paths);
@@ -423,5 +514,134 @@ mod windows_impl {
             }
         }
         files
+    }
+    /// Minimal DirectWrite resolution of one family to its font file(s):
+    /// shared factory -> system collection (OS font cache, `checkForUpdates
+    /// = false`) -> FindFamilyName -> first matching font for a few UI
+    /// weights -> font face files -> local loader file paths. This never
+    /// enumerates the library ourselves; only the named family's files
+    /// (usually one .ttc) are returned for fontdb to load.
+    pub(super) fn directwrite_font_files(face: &str) -> Vec<PathBuf> {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::DirectWrite::{
+            DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
+            IDWriteLocalFontFileLoader, DWRITE_FACTORY_TYPE_SHARED,
+            DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        };
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        unsafe {
+            let factory: IDWriteFactory =
+                match DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        log::warn!("Font boot: DWriteCreateFactory failed: {e}");
+                        return files;
+                    }
+                };
+            let mut collection: Option<IDWriteFontCollection> = None;
+            if let Err(e) = factory.GetSystemFontCollection(&mut collection, false) {
+                log::warn!("Font boot: GetSystemFontCollection failed: {e}");
+                return files;
+            }
+            let Some(collection) = collection else {
+                return files;
+            };
+            let face_w = wide(face);
+            let mut index: u32 = 0;
+            let mut exists = windows::core::BOOL(0);
+            if collection
+                .FindFamilyName(
+                    windows::core::PCWSTR(face_w.as_ptr()),
+                    &mut index,
+                    &mut exists,
+                )
+                .is_err()
+                || !exists.as_bool()
+            {
+                return files;
+            }
+            let Ok(family) = collection.GetFontFamily(index) else {
+                return files;
+            };
+            let weights: [DWRITE_FONT_WEIGHT; 4] = [
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_WEIGHT_LIGHT,
+            ];
+            for weight in weights {
+                let Ok(font) = family.GetFirstMatchingFont(
+                    weight,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                ) else {
+                    continue;
+                };
+                let Ok(font_face) = font.CreateFontFace() else {
+                    continue;
+                };
+                let mut count: u32 = 0;
+                if font_face.GetFiles(&mut count, None).is_err() || count == 0 {
+                    continue;
+                }
+                let mut font_files: Vec<Option<windows::Win32::Graphics::DirectWrite::IDWriteFontFile>> =
+                    vec![None; count as usize];
+                if font_face
+                    .GetFiles(&mut count, Some(font_files.as_mut_ptr()))
+                    .is_err()
+                {
+                    continue;
+                }
+                for font_file in font_files.into_iter().flatten() {
+                    let mut key: *mut core::ffi::c_void = std::ptr::null_mut();
+                    let mut key_size: u32 = 0;
+                    if font_file
+                        .GetReferenceKey(&mut key, &mut key_size)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let Ok(loader) = font_file.GetLoader() else {
+                        continue;
+                    };
+                    let Ok(local) = loader.cast::<IDWriteLocalFontFileLoader>() else {
+                        continue;
+                    };
+                    let Ok(len) = local.GetFilePathLengthFromKey(key, key_size) else {
+                        continue;
+                    };
+                    let mut buf = vec![0u16; len as usize + 1];
+                    if local.GetFilePathFromKey(key, key_size, &mut buf).is_err() {
+                        continue;
+                    }
+                    let path = PathBuf::from(from_wide(&buf));
+                    if path.exists()
+                        && seen.insert(super::normalize_path_key(&path))
+                    {
+                        files.push(path);
+                    }
+                }
+            }
+        }
+        files
+    }
+}
+
+#[cfg(test)]
+mod font_scan_mode_tests {
+    use super::FontScanMode;
+
+    #[test]
+    fn scan_mode_defaults_to_deferred() {
+        assert_eq!(FontScanMode::parse(""), FontScanMode::Deferred);
+        assert_eq!(FontScanMode::parse("deferred"), FontScanMode::Deferred);
+        assert_eq!(FontScanMode::parse("bogus"), FontScanMode::Deferred);
+        assert_eq!(FontScanMode::parse(" BLOCKING "), FontScanMode::Blocking);
+        assert_eq!(FontScanMode::parse("immediate"), FontScanMode::Immediate);
+        assert_eq!(FontScanMode::parse("off"), FontScanMode::Off);
     }
 }

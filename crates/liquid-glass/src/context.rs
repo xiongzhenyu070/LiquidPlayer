@@ -385,6 +385,7 @@ impl GpuContext {
             desired_maximum_frame_latency: 2,
             color_space: SurfaceColorSpace::Auto,
         };
+        debug_assert!(should_configure_surface(config.width, config.height));
         surface.configure(&device, &config);
         crate::boot::span("gpu.surface_configure_and_caps_select",_bt); let _bt=std::time::Instant::now();
 
@@ -495,19 +496,44 @@ impl GpuContext {
         })
     }
 
-    pub fn resize(&mut self, new_width: u32, new_height: u32) {
-        if new_width == 0 || new_height == 0 {
-            return;
+    /// Reconfigure the surface at its current size (Outdated/Lost
+    /// recovery). Zero-size configures are a wgpu validation error and
+    /// are always skipped; returns whether configure actually ran.
+    pub fn reconfigure_surface(&mut self) -> bool {
+        if !should_configure_surface(self.config.width, self.config.height) {
+            log::warn!(
+                "surface reconfigure skipped: zero size {}x{}",
+                self.config.width,
+                self.config.height
+            );
+            return false;
+        }
+        self.surface.configure(&self.device, &self.config);
+        true
+    }
+
+    /// Resize to a non-zero size; zero (minimized) and same-size events
+    /// are skipped without touching the surface or offscreen targets.
+    /// Returns whether the size actually changed.
+    pub fn resize(&mut self, new_width: u32, new_height: u32) -> bool {
+        if !should_configure_surface(new_width, new_height) {
+            return false;
         }
         if self.config.width == new_width && self.config.height == new_height {
-            return;
+            return false;
         }
         self.config.width = new_width;
         self.config.height = new_height;
         self.surface.configure(&self.device, &self.config);
         self.targets =
             OffscreenTargets::new(&self.device, new_width, new_height, self.config.format);
+        true
     }
+}
+
+/// A surface may only be configured at a non-zero size.
+pub fn should_configure_surface(width: u32, height: u32) -> bool {
+    width > 0 && height > 0
 }
 
 /// Find a side-by-side `dxcompiler.dll` in the given directories.
@@ -561,7 +587,15 @@ fn probe_dx12_compiler() -> Dx12Compiler {
 
 #[cfg(test)]
 mod dxc_probe_tests {
-    use super::find_dxcompiler_in;
+    use super::{find_dxcompiler_in, should_configure_surface};
+
+    #[test]
+    fn zero_size_surface_is_never_configured() {
+        assert!(!should_configure_surface(0, 720));
+        assert!(!should_configure_surface(1180, 0));
+        assert!(!should_configure_surface(0, 0));
+        assert!(should_configure_surface(1180, 720));
+    }
 
     #[test]
     fn finds_side_by_side_dxcompiler() {

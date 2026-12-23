@@ -46,6 +46,25 @@ pub(super) struct SweepPipeline {
     bg: BindGroup,
 }
 
+/// Tier-1 pipelines compiled on a below-normal-priority background thread
+/// after the first glass frame presents (pipeline tiering, Gemini round 2).
+/// Bind groups for acrylic/sweep are built on install against the then
+/// current targets, so a resize during prewarm cannot strand stale views.
+pub(super) struct DeferredPipelines {
+    card: Option<RenderPipeline>,
+    downsample: Option<RenderPipeline>,
+    passthrough: Option<RenderPipeline>,
+    backdrop_blur: Option<RenderPipeline>,
+    glass: Option<RenderPipeline>,
+    acrylic: Option<(
+        BindGroupLayout,
+        RenderPipeline,
+        BindGroupLayout,
+        RenderPipeline,
+    )>,
+    sweep: Option<(BindGroupLayout, RenderPipeline)>,
+}
+
 pub struct LiquidRenderer {
     linear_sampler: Sampler,
 
@@ -62,7 +81,9 @@ pub struct LiquidRenderer {
 
     // Pass 1b: 3D CoverFlow / Thumbnail cards
     card_bgl: BindGroupLayout,
-    card_pipeline: RenderPipeline,
+    card_pl: PipelineLayout,
+    // Tier-1 on a video launch (Home launch needs cards on frame one).
+    card_pipeline: Option<RenderPipeline>,
     card_uniform_buf: Buffer,
     fallback_cover_tex: Texture,
     fallback_cover_bg: BindGroup,
@@ -72,9 +93,12 @@ pub struct LiquidRenderer {
 
     // Pass 2 & Passthrough: Mipmap downsample chain (<=5 mip levels)
     blur_bgl: BindGroupLayout,
-    downsample_pipeline: RenderPipeline,
-    passthrough_pipeline: RenderPipeline,
-    backdrop_blur_pipeline: RenderPipeline,
+    blur_pl: PipelineLayout,
+    // Tier-1 in native SDR (liquid-rust path); Tier-0 for Candy/HDR.
+    // backdrop_blur is always Tier-1 (secondary menus only).
+    downsample_pipeline: Option<RenderPipeline>,
+    passthrough_pipeline: Option<RenderPipeline>,
+    backdrop_blur_pipeline: Option<RenderPipeline>,
     down_steps: Vec<BlurStepBind>,
     passthrough_bg: BindGroup,
     passthrough_dummy_buf: Buffer,
@@ -83,7 +107,9 @@ pub struct LiquidRenderer {
 
     // Pass 3: Instanced Liquid Glass
     glass_bgl: BindGroupLayout,
-    glass_pipeline: RenderPipeline,
+    glass_pl: PipelineLayout,
+    // Tier-1 in native SDR; Tier-0 for Candy/HDR.
+    glass_pipeline: Option<RenderPipeline>,
     ui_overlay_pipeline: RenderPipeline,
     card_glass_pipeline: RenderPipeline,
     card_glass_bg: BindGroup,
@@ -100,6 +126,8 @@ pub struct LiquidRenderer {
     sweep_uniform_buf: Buffer,
     sweep: Option<SweepPipeline>,
     target_format: TextureFormat,
+    deferred_rx: Option<Receiver<DeferredPipelines>>,
+    deferred_prewarm_started: bool,
 
     // Pass 4: Glyphon GPU Typography (split by UiLayer so Overlay glass strictly occludes Content text)
     font_system: FontSystem,
@@ -117,6 +145,8 @@ pub struct LiquidRenderer {
     cjk_family_name: Option<String>,
     // Boot step 2: background full-font-library backfill (see font_boot.rs).
     font_ui_face: Option<String>,
+    font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    font_backfill_deferred: bool,
     font_backfill_rx: Option<Receiver<Vec<PathBuf>>>,
     font_backfill_queue: VecDeque<PathBuf>,
     font_backfill_started: Option<Instant>,
@@ -128,6 +158,7 @@ impl LiquidRenderer {
         locale: &str,
         font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
         initial_theme: GlassTheme,
+        first_screen_home: bool,
     ) -> Self {
         Self::new_parts(
             ctx.device.clone(),
@@ -138,6 +169,7 @@ impl LiquidRenderer {
             locale,
             font_wake,
             initial_theme,
+            first_screen_home,
         )
     }
 
@@ -157,8 +189,24 @@ impl LiquidRenderer {
         locale: &str,
         font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
         initial_theme: GlassTheme,
+        first_screen_home: bool,
     ) -> Self {
         crate::boot::mark("renderer.enter");
+        // Pipeline tiering: Tier-0 is only what the first presented frame
+        // draws. Native SDR draws through liquid-rust + acrylic, so the
+        // WGSL glass/blur chain is Tier-1; Candy/HDR draws through that
+        // chain, so it is Tier-0 there. Cards are Tier-0 only when Home
+        // is the first screen. Everything else prewarms in the
+        // background after the first present (see start_deferred_prewarm)
+        // and is also ensured on demand, so navigation can never wait
+        // for prewarm to finish.
+        let native_sdr = initial_theme == GlassTheme::LiquidNative && !hdr_active;
+        let tier0_card = first_screen_home;
+        let tier0_wgsl_glass_chain = !native_sdr;
+        crate::boot::mark(&format!(
+            "renderer.pipeline_tier0_home{}_native{}",
+            first_screen_home as u8, native_sdr as u8
+        ));
         let _bt=Instant::now();
         let device = &device_owned;
         let queue = &queue_owned;
@@ -256,15 +304,20 @@ impl LiquidRenderer {
             bind_group_layouts: &[Some(&card_bgl)],
             immediate_size: 0,
         });
-        let card_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &card_pl,
-            &card_shader,
-            "vs_card",
-            "fs_card",
-            target_format,
-            Some(BlendState::ALPHA_BLENDING),
-        );
+        let card_pipeline = if tier0_card {
+            Some(Self::make_fullscreen_pipeline(
+                device,
+                &card_pl,
+                &card_shader,
+                "vs_card",
+                "fs_card",
+                target_format,
+                Some(BlendState::ALPHA_BLENDING),
+            ))
+        } else {
+            crate::boot::mark("renderer.pipeline_card_deferred");
+            None
+        };
         let card_uniform_buf = device.create_buffer(&BufferDescriptor {
             label: Some("card_dynamic_uniform_buf"),
             size: (size_of::<CardUniformsPadded>() * MAX_CARDS) as u64,
@@ -313,33 +366,34 @@ impl LiquidRenderer {
             bind_group_layouts: &[Some(&blur_bgl)],
             immediate_size: 0,
         });
-        let downsample_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &blur_pl,
-            &blur_shader,
-            "vs_fullscreen",
-            "fs_downsample",
-            target_format,
-            None,
-        );
-        let passthrough_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &blur_pl,
-            &blur_shader,
-            "vs_fullscreen",
-            "fs_passthrough",
-            target_format,
-            None,
-        );
-        let backdrop_blur_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &blur_pl,
-            &blur_shader,
-            "vs_fullscreen",
-            "fs_backdrop_blur",
-            target_format,
-            None,
-        );
+        let (downsample_pipeline, passthrough_pipeline) = if tier0_wgsl_glass_chain {
+            (
+                Some(Self::make_fullscreen_pipeline(
+                    device,
+                    &blur_pl,
+                    &blur_shader,
+                    "vs_fullscreen",
+                    "fs_downsample",
+                    target_format,
+                    None,
+                )),
+                Some(Self::make_fullscreen_pipeline(
+                    device,
+                    &blur_pl,
+                    &blur_shader,
+                    "vs_fullscreen",
+                    "fs_passthrough",
+                    target_format,
+                    None,
+                )),
+            )
+        } else {
+            crate::boot::mark("renderer.pipeline_blur_deferred");
+            (None, None)
+        };
+        // Secondary-menu backdrop blur is never on the first frame.
+        let backdrop_blur_pipeline: Option<RenderPipeline> = None;
+        crate::boot::mark("renderer.pipeline_backdrop_deferred");
 
         let passthrough_dummy_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("passthrough_dummy_buf"),
@@ -415,42 +469,7 @@ impl LiquidRenderer {
             mapped_at_creation: false,
         });
 
-        let instance_layout = VertexBufferLayout {
-            array_stride: size_of::<GlassPanelGpu>() as BufferAddress,
-            step_mode: VertexStepMode::Instance,
-            attributes: &[
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 0,
-                    shader_location: 0,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 16,
-                    shader_location: 1,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 32,
-                    shader_location: 2,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 48,
-                    shader_location: 3,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 64,
-                    shader_location: 4,
-                },
-                VertexAttribute {
-                    format: VertexFormat::Float32x4,
-                    offset: 80,
-                    shader_location: 5,
-                },
-            ],
-        };
+        let instance_layout = Self::glass_instance_layout();
 
         let ui_overlay_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("ui_overlay_wgsl"),
@@ -547,13 +566,14 @@ impl LiquidRenderer {
             None
         };
         let _bt=Instant::now();
-        let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+        let glass_pipeline = if tier0_wgsl_glass_chain {
+            Some(device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("liquid_glass_pipeline"),
             layout: Some(&glass_pl),
             vertex: VertexState {
                 module: &glass_shader,
                 entry_point: Some("vs_glass"),
-                buffers: &[Some(instance_layout)],
+                buffers: &[Some(instance_layout.clone())],
                 compilation_options: PipelineCompilationOptions::default(),
             },
             fragment: Some(FragmentState {
@@ -571,7 +591,11 @@ impl LiquidRenderer {
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
-        });
+            }))
+        } else {
+            crate::boot::mark("renderer.pipeline_glass_deferred");
+            None
+        };
 
         let glass_bg = Self::build_glass_bg(
             device,
@@ -607,12 +631,13 @@ impl LiquidRenderer {
         // Boot step 2: load only the system UI font family now; the full
         // font library is scanned on a background thread and merged in
         // after the first frame (see font_boot.rs).
-        let font_boot = font_boot::build_font_system(locale, font_wake);
+        let font_boot = font_boot::build_font_system(locale, font_wake.clone());
         crate::boot::span("renderer.font_system_targeted",_bt); let _bt=Instant::now();
         let font_system = font_boot.font_system;
         let cjk_family_name = font_boot.family_name;
         let font_ui_face = font_boot.ui_face;
         let font_backfill_rx = font_boot.backfill_rx;
+        let font_backfill_deferred = font_boot.backfill_deferred;
         log::info!("Selected UI typography family: {:?}", cjk_family_name);
 
         let swash_cache = SwashCache::new();
@@ -642,6 +667,7 @@ impl LiquidRenderer {
             zero_copy_slots: None,
             active_zero_copy_slot: 0,
             card_bgl,
+            card_pl,
             card_pipeline,
             card_uniform_buf,
             fallback_cover_tex,
@@ -650,6 +676,7 @@ impl LiquidRenderer {
             zero_copy_card_bgs: None,
             cover_textures: HashMap::new(),
             blur_bgl,
+            blur_pl,
             downsample_pipeline,
             passthrough_pipeline,
             backdrop_blur_pipeline,
@@ -659,6 +686,7 @@ impl LiquidRenderer {
             backdrop_blur_buf,
             backdrop_blur_bg,
             glass_bgl,
+            glass_pl,
             glass_pipeline,
             ui_overlay_pipeline,
             card_glass_pipeline,
@@ -672,6 +700,8 @@ impl LiquidRenderer {
             sweep_uniform_buf,
             sweep: None,
             target_format,
+            deferred_rx: None,
+            deferred_prewarm_started: false,
             font_system,
             swash_cache,
             glyphon_viewport,
@@ -686,6 +716,8 @@ impl LiquidRenderer {
             frame_counter: 0,
             cjk_family_name,
             font_ui_face,
+            font_wake,
+            font_backfill_deferred,
             font_backfill_rx,
             font_backfill_queue: VecDeque::new(),
             font_backfill_started: None,
@@ -725,13 +757,33 @@ impl LiquidRenderer {
     /// True while the background scan or merge is still outstanding; the
     /// app uses this for a low-frequency wake-up tick as a safety net.
     pub fn font_backfill_pending(&self) -> bool {
-        self.font_backfill_rx.is_some() || !self.font_backfill_queue.is_empty()
+        self.font_backfill_deferred
+            || self.font_backfill_rx.is_some()
+            || !self.font_backfill_queue.is_empty()
+    }
+
+    /// Start the deferred full font-library scan. Called by the app
+    /// after the first video frame presents (primary trigger) or after
+    /// a long Home idle; idempotent and a no-op in other scan modes.
+    /// Until this runs, the main thread does zero font enumeration and
+    /// holds no font lock on the first glass frame.
+    pub fn start_font_backfill(&mut self, reason: &str) {
+        if !self.font_backfill_deferred {
+            return;
+        }
+        self.font_backfill_deferred = false;
+        crate::boot::mark(&format!("renderer.font_backfill_trigger_{reason}"));
+        log::info!("Font boot: starting deferred full scan ({reason})");
+        self.font_backfill_rx = font_boot::spawn_backfill_scan(self.font_wake.clone());
     }
 
     /// Merge background-scanned font files into the live database, a few
     /// milliseconds per frame so first-frame text never hitches. Existing
     /// face IDs stay valid because files are appended, never replaced.
     fn poll_font_backfill(&mut self) {
+        if self.font_backfill_deferred {
+            return;
+        }
         if let Some(rx) = &self.font_backfill_rx {
             match rx.try_recv() {
                 Ok(paths) => {
@@ -777,7 +829,7 @@ impl LiquidRenderer {
             if let Err(e) = self.font_system.db_mut().load_font_file(&path) {
                 log::warn!("Font boot: backfill load {} failed: {e}", path.display());
             }
-            if budget_start.elapsed() >= Duration::from_millis(6) {
+            if budget_start.elapsed() >= Duration::from_millis(3) {
                 break;
             }
         }
@@ -814,6 +866,244 @@ impl LiquidRenderer {
     }
 
     // ---- Boot step 1: lazy pipeline construction ----
+
+
+    fn glass_instance_layout() -> VertexBufferLayout<'static> {
+        static ATTRS: [VertexAttribute; 6] = [
+            VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+            VertexAttribute { format: VertexFormat::Float32x4, offset: 16, shader_location: 1 },
+            VertexAttribute { format: VertexFormat::Float32x4, offset: 32, shader_location: 2 },
+            VertexAttribute { format: VertexFormat::Float32x4, offset: 48, shader_location: 3 },
+            VertexAttribute { format: VertexFormat::Float32x4, offset: 64, shader_location: 4 },
+            VertexAttribute { format: VertexFormat::Float32x4, offset: 80, shader_location: 5 },
+        ];
+        VertexBufferLayout {
+            array_stride: size_of::<GlassPanelGpu>() as BufferAddress,
+            step_mode: VertexStepMode::Instance,
+            attributes: &ATTRS,
+        }
+    }
+
+    fn compile_card_pipeline(device: &Device, pl: &PipelineLayout, format: TextureFormat) -> RenderPipeline {
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("card_3d_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/card_3d.wgsl").into()),
+        });
+        Self::make_fullscreen_pipeline(device, pl, &shader, "vs_card", "fs_card", format, Some(BlendState::ALPHA_BLENDING))
+    }
+
+    fn compile_blur_pipeline(device: &Device, pl: &PipelineLayout, format: TextureFormat, entry: &str) -> RenderPipeline {
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("blur_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/blur.wgsl").into()),
+        });
+        Self::make_fullscreen_pipeline(device, pl, &shader, "vs_fullscreen", entry, format, None)
+    }
+
+    fn compile_glass_pipeline(device: &Device, pl: &PipelineLayout, format: TextureFormat) -> RenderPipeline {
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("liquid_glass_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/liquid_glass.wgsl").into()),
+        });
+        device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("liquid_glass_pipeline"),
+            layout: Some(pl),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs_glass"),
+                buffers: &[Some(Self::glass_instance_layout())],
+                compilation_options: PipelineCompilationOptions::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs_glass"),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: ColorWrites::ALL,
+                })],
+                compilation_options: PipelineCompilationOptions::default(),
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn ensure_card(&mut self, ctx: &GpuContext) {
+        if self.card_pipeline.is_none() {
+            let t = Instant::now();
+            self.card_pipeline = Some(Self::compile_card_pipeline(&ctx.device, &self.card_pl, self.target_format));
+            crate::boot::span("renderer.pipeline_card_lazy", t);
+        }
+    }
+    fn ensure_downsample(&mut self, ctx: &GpuContext) {
+        if self.downsample_pipeline.is_none() {
+            let t = Instant::now();
+            self.downsample_pipeline = Some(Self::compile_blur_pipeline(&ctx.device, &self.blur_pl, self.target_format, "fs_downsample"));
+            crate::boot::span("renderer.pipeline_downsample_lazy", t);
+        }
+    }
+    fn ensure_passthrough(&mut self, ctx: &GpuContext) {
+        if self.passthrough_pipeline.is_none() {
+            let t = Instant::now();
+            self.passthrough_pipeline = Some(Self::compile_blur_pipeline(&ctx.device, &self.blur_pl, self.target_format, "fs_passthrough"));
+            crate::boot::span("renderer.pipeline_passthrough_lazy", t);
+        }
+    }
+    fn ensure_backdrop_blur(&mut self, ctx: &GpuContext) {
+        if self.backdrop_blur_pipeline.is_none() {
+            let t = Instant::now();
+            self.backdrop_blur_pipeline = Some(Self::compile_blur_pipeline(&ctx.device, &self.blur_pl, self.target_format, "fs_backdrop_blur"));
+            crate::boot::span("renderer.pipeline_backdrop_lazy", t);
+        }
+    }
+    fn ensure_glass(&mut self, ctx: &GpuContext) {
+        if self.glass_pipeline.is_none() {
+            let t = Instant::now();
+            self.glass_pipeline = Some(Self::compile_glass_pipeline(&ctx.device, &self.glass_pl, self.target_format));
+            crate::boot::span("renderer.pipeline_glass_lazy", t);
+        }
+    }
+
+    /// True while Tier-1 prewarm is still in flight (app tick safety net).
+    pub fn deferred_prewarm_pending(&self) -> bool {
+        self.deferred_rx.is_some()
+    }
+
+    /// Start Tier-1 pipeline prewarm on a below-normal-priority thread.
+    /// Called after the first glass frame presents; idempotent. Anything
+    /// needed before prewarm lands is compiled on demand by ensure_*.
+    pub fn start_deferred_prewarm(&mut self, ctx: &GpuContext) {
+        if self.deferred_prewarm_started {
+            return;
+        }
+        self.deferred_prewarm_started = true;
+        let need_card = self.card_pipeline.is_none();
+        let need_down = self.downsample_pipeline.is_none();
+        let need_pass = self.passthrough_pipeline.is_none();
+        let need_backdrop = self.backdrop_blur_pipeline.is_none();
+        let need_glass = self.glass_pipeline.is_none();
+        let need_acrylic = self.acrylic.is_none() && ctx.transparent_active;
+        let need_sweep = self.sweep.is_none();
+        if !(need_card || need_down || need_pass || need_backdrop || need_glass || need_acrylic || need_sweep) {
+            crate::boot::mark("renderer.deferred_prewarm_none_needed");
+            return;
+        }
+        let device = ctx.device.clone();
+        let card_pl = self.card_pl.clone();
+        let blur_pl = self.blur_pl.clone();
+        let glass_pl = self.glass_pl.clone();
+        let format = self.target_format;
+        let wake = self.font_wake.clone();
+        let (tx, rx) = std::sync::mpsc::channel::<DeferredPipelines>();
+        let spawned = std::thread::Builder::new()
+            .name("pipeline-prewarm".into())
+            .spawn(move || {
+                #[cfg(target_os = "windows")]
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                let started = Instant::now();
+                crate::boot::mark("renderer.deferred_prewarm_start");
+                let card = need_card.then(|| Self::compile_card_pipeline(&device, &card_pl, format));
+                let downsample = need_down.then(|| Self::compile_blur_pipeline(&device, &blur_pl, format, "fs_downsample"));
+                let passthrough = need_pass.then(|| Self::compile_blur_pipeline(&device, &blur_pl, format, "fs_passthrough"));
+                let backdrop_blur = need_backdrop.then(|| Self::compile_blur_pipeline(&device, &blur_pl, format, "fs_backdrop_blur"));
+                let glass = need_glass.then(|| Self::compile_glass_pipeline(&device, &glass_pl, format));
+                let acrylic = need_acrylic.then(|| {
+                    let prepare_shader = device.create_shader_module(ShaderModuleDescriptor {
+                        label: Some("acrylic_prepare_wgsl"),
+                        source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_prepare.wgsl").into()),
+                    });
+                    let prepare_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                        label: Some("acrylic_prepare_bgl"),
+                        entries: &[Self::tex_bgl_entry(0), Self::uniform_bgl_entry(1, false, 16)],
+                    });
+                    let prepare_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some("acrylic_prepare_pl"),
+                        bind_group_layouts: &[Some(&prepare_bgl)],
+                        immediate_size: 0,
+                    });
+                    let prepare_pipeline = Self::make_fullscreen_pipeline(&device, &prepare_pl, &prepare_shader, "vs_main", "fs_main", format, None);
+                    let merge_shader = device.create_shader_module(ShaderModuleDescriptor {
+                        label: Some("acrylic_merge_wgsl"),
+                        source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_merge.wgsl").into()),
+                    });
+                    let merge_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                        label: Some("acrylic_merge_bgl"),
+                        entries: &[Self::tex_bgl_entry(0), Self::tex_bgl_entry(1), Self::tex_bgl_entry(2), Self::uniform_bgl_entry(3, false, 16)],
+                    });
+                    let merge_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some("acrylic_merge_pl"),
+                        bind_group_layouts: &[Some(&merge_bgl)],
+                        immediate_size: 0,
+                    });
+                    let merge_pipeline = Self::make_fullscreen_pipeline(&device, &merge_pl, &merge_shader, "vs_main", "fs_main", format, None);
+                    (prepare_bgl, prepare_pipeline, merge_bgl, merge_pipeline)
+                });
+                let sweep = need_sweep.then(|| {
+                    let shader = device.create_shader_module(ShaderModuleDescriptor {
+                        label: Some("sweep_wgsl"),
+                        source: ShaderSource::Wgsl(include_str!("../shaders/sweep.wgsl").into()),
+                    });
+                    let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                        label: Some("sweep_bgl"),
+                        entries: &[Self::tex_bgl_entry(0), Self::tex_bgl_entry(1), Self::sampler_bgl_entry(2), Self::uniform_bgl_entry(3, false, size_of::<SweepUniforms>() as u64)],
+                    });
+                    let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some("sweep_pl"),
+                        bind_group_layouts: &[Some(&bgl)],
+                        immediate_size: 0,
+                    });
+                    let pipeline = Self::make_fullscreen_pipeline(&device, &pl, &shader, "vs_sweep", "fs_sweep", format, None);
+                    (bgl, pipeline)
+                });
+                crate::boot::span("renderer.deferred_prewarm_compile", started);
+                let _ = tx.send(DeferredPipelines { card, downsample, passthrough, backdrop_blur, glass, acrylic, sweep });
+                if let Some(wake) = wake { wake(); }
+            });
+        match spawned {
+            Ok(_) => self.deferred_rx = Some(rx),
+            Err(e) => log::warn!("pipeline prewarm thread spawn failed: {e}"),
+        }
+    }
+
+    fn poll_deferred_prewarm(&mut self, ctx: &GpuContext) {
+        let Some(rx) = &self.deferred_rx else { return };
+        match rx.try_recv() {
+            Ok(d) => {
+                self.deferred_rx = None;
+                if self.card_pipeline.is_none() { self.card_pipeline = d.card; }
+                if self.downsample_pipeline.is_none() { self.downsample_pipeline = d.downsample; }
+                if self.passthrough_pipeline.is_none() { self.passthrough_pipeline = d.passthrough; }
+                if self.backdrop_blur_pipeline.is_none() { self.backdrop_blur_pipeline = d.backdrop_blur; }
+                if self.glass_pipeline.is_none() { self.glass_pipeline = d.glass; }
+                if self.acrylic.is_none() {
+                    if let Some((prepare_bgl, prepare_pipeline, merge_bgl, merge_pipeline)) = d.acrylic {
+                        let prepare_bg = Self::build_acrylic_prepare_bg(&ctx.device, &prepare_bgl, &self.acrylic_bridge_buf, ctx);
+                        let merge_bg = Self::build_acrylic_merge_bg(&ctx.device, &merge_bgl, &self.acrylic_bridge_buf, ctx);
+                        self.acrylic = Some(AcrylicPipelines { prepare_bgl, prepare_pipeline, prepare_bg, merge_bgl, merge_pipeline, merge_bg });
+                    }
+                }
+                if self.sweep.is_none() {
+                    if let Some((bgl, pipeline)) = d.sweep {
+                        let bg = Self::build_sweep_bg(&ctx.device, &bgl, &self.linear_sampler, &self.sweep_uniform_buf, &ctx.targets);
+                        self.sweep = Some(SweepPipeline { bgl, pipeline, bg });
+                    }
+                }
+                crate::boot::mark("renderer.deferred_prewarm_installed");
+                log::info!("Tier-1 pipelines prewarmed and installed");
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { self.deferred_rx = None; }
+        }
+    }
 
     fn ensure_liquid_engine(&mut self, ctx: &GpuContext) {
         if self.liquid_engine.is_none() {
@@ -1264,21 +1554,43 @@ impl LiquidRenderer {
     /// caller can keep the window hidden until the first real present.
     pub fn render_frame(&mut self, ctx: &mut GpuContext, scene: &FrameScene<'_>) -> Result<bool, String> {
         self.poll_font_backfill();
+        self.poll_deferred_prewarm(ctx);
         let sw_w = ctx.config.width;
         let sw_h = ctx.config.height;
         if sw_w == 0 || sw_h == 0 {
             return Ok(false);
         }
+        // Tier-1 on-demand ensure: only what this frame actually draws.
+        // (Prewarm normally lands these first; this is the correctness
+        // path for fast navigation / theme switch / menu open.)
+        let use_liquid_rust_frame =
+            scene.theme == GlassTheme::LiquidNative && !ctx.hdr_active;
+        if !scene.cards.is_empty() {
+            self.ensure_card(ctx);
+        }
+        if scene.backdrop_blur_strength > 0.01 {
+            self.ensure_downsample(ctx);
+            self.ensure_backdrop_blur(ctx);
+        }
+        if !use_liquid_rust_frame
+            && !(scene.panels.is_empty() && scene.cards.is_empty() && scene.labels.is_empty())
+        {
+            // Candy/HDR composite always passthroughs the scene; the
+            // blur mip chain + WGSL glass only run with panels present.
+            self.ensure_passthrough(ctx);
+            if !scene.panels.is_empty() {
+                self.ensure_downsample(ctx);
+                self.ensure_glass(ctx);
+            }
+        }
 
         let frame = match ctx.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(false),
-            CurrentSurfaceTexture::Outdated => {
-                ctx.surface.configure(&ctx.device, &ctx.config);
-                return Ok(false);
-            }
-            CurrentSurfaceTexture::Lost => {
-                ctx.surface.configure(&ctx.device, &ctx.config);
+            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                // Non-zero size only: a zero-size configure is a wgpu
+                // validation error, and resize() already skips zeros.
+                ctx.reconfigure_surface();
                 return Ok(false);
             }
             CurrentSurfaceTexture::Validation => {
@@ -1548,7 +1860,7 @@ impl LiquidRenderer {
                     rpass.draw(0..6, 0..(content_panel_count as u32));
                 }
                 if card_count > 0 {
-                    rpass.set_pipeline(&self.card_pipeline);
+                    rpass.set_pipeline(self.card_pipeline.as_ref().expect("card_pipeline ensured"));
                     for (i, card) in scene.cards[..card_count].iter().enumerate() {
                         let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
                         let bg = if card.use_live_video && scene.has_live_video {
@@ -1644,7 +1956,7 @@ impl LiquidRenderer {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                        rpass.set_pipeline(&self.downsample_pipeline);
+                        rpass.set_pipeline(self.downsample_pipeline.as_ref().expect("downsample_pipeline ensured"));
                         rpass.set_bind_group(0, &step.bind_group, &[]);
                         rpass.draw(0..3, 0..1);
                     }
@@ -1665,7 +1977,7 @@ impl LiquidRenderer {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                        rpass.set_pipeline(&self.backdrop_blur_pipeline);
+                        rpass.set_pipeline(self.backdrop_blur_pipeline.as_ref().expect("backdrop_blur_pipeline ensured"));
                         rpass.set_bind_group(0, &self.backdrop_blur_bg, &[]);
                         rpass.draw(0..3, 0..1);
                     }
@@ -1845,7 +2157,7 @@ impl LiquidRenderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    rpass.set_pipeline(&self.downsample_pipeline);
+                    rpass.set_pipeline(self.downsample_pipeline.as_ref().expect("downsample_pipeline ensured"));
                     rpass.set_bind_group(0, &step.bind_group, &[]);
                     rpass.draw(0..3, 0..1);
                 }
@@ -1882,25 +2194,25 @@ impl LiquidRenderer {
                         rpass.draw(0..3, 0..1);
 
                         rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
-                        rpass.set_pipeline(&self.passthrough_pipeline);
+                        rpass.set_pipeline(self.passthrough_pipeline.as_ref().expect("passthrough_pipeline ensured"));
                         rpass.set_bind_group(0, &self.passthrough_bg, &[]);
                         rpass.draw(0..3, 0..1);
 
                         rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
                     } else {
-                        rpass.set_pipeline(&self.passthrough_pipeline);
+                        rpass.set_pipeline(self.passthrough_pipeline.as_ref().expect("passthrough_pipeline ensured"));
                         rpass.set_bind_group(0, &self.passthrough_bg, &[]);
                         rpass.draw(0..3, 0..1);
                     }
 
                     if content_panel_count > 0 {
-                        rpass.set_pipeline(&self.glass_pipeline);
+                        rpass.set_pipeline(self.glass_pipeline.as_ref().expect("glass_pipeline ensured"));
                         rpass.set_bind_group(0, &self.glass_bg, &[]);
                         rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
                         rpass.draw(0..6, 0..(content_panel_count as u32));
                     }
                     if card_count > 0 {
-                        rpass.set_pipeline(&self.card_pipeline);
+                        rpass.set_pipeline(self.card_pipeline.as_ref().expect("card_pipeline ensured"));
                         for (i, card) in scene.cards[..card_count].iter().enumerate() {
                             let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
                             let bg = if card.use_live_video && scene.has_live_video {
@@ -1981,7 +2293,7 @@ impl LiquidRenderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    rpass.set_pipeline(&self.downsample_pipeline);
+                    rpass.set_pipeline(self.downsample_pipeline.as_ref().expect("downsample_pipeline ensured"));
                     rpass.set_bind_group(0, &step.bind_group, &[]);
                     rpass.draw(0..3, 0..1);
                 }
@@ -2015,7 +2327,7 @@ impl LiquidRenderer {
 
                 if need_overlay_backdrop_blur {
                     // `scene_tex` mip0 already contains clipped Content cards, glass panels & text
-                    rpass.set_pipeline(&self.passthrough_pipeline);
+                    rpass.set_pipeline(self.passthrough_pipeline.as_ref().expect("passthrough_pipeline ensured"));
                     rpass.set_bind_group(0, &self.passthrough_bg, &[]);
                     rpass.draw(0..3, 0..1);
                 } else {
@@ -2027,13 +2339,13 @@ impl LiquidRenderer {
                         rpass.draw(0..3, 0..1);
 
                         rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
-                        rpass.set_pipeline(&self.passthrough_pipeline);
+                        rpass.set_pipeline(self.passthrough_pipeline.as_ref().expect("passthrough_pipeline ensured"));
                         rpass.set_bind_group(0, &self.passthrough_bg, &[]);
                         rpass.draw(0..3, 0..1);
 
                         rpass.set_scissor_rect(0, 0, sw_w, sw_h);
                     } else {
-                        rpass.set_pipeline(&self.passthrough_pipeline);
+                        rpass.set_pipeline(self.passthrough_pipeline.as_ref().expect("passthrough_pipeline ensured"));
                         rpass.set_bind_group(0, &self.passthrough_bg, &[]);
                         rpass.draw(0..3, 0..1);
                     }
@@ -2044,13 +2356,13 @@ impl LiquidRenderer {
                             rpass.set_scissor_rect(0, clip_y, sw_w, sw_h - clip_y);
                         }
                         if content_panel_count > 0 {
-                            rpass.set_pipeline(&self.glass_pipeline);
+                            rpass.set_pipeline(self.glass_pipeline.as_ref().expect("glass_pipeline ensured"));
                             rpass.set_bind_group(0, &self.glass_bg, &[]);
                             rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
                             rpass.draw(0..6, 0..(content_panel_count as u32));
                         }
                         if card_count > 0 {
-                            rpass.set_pipeline(&self.card_pipeline);
+                            rpass.set_pipeline(self.card_pipeline.as_ref().expect("card_pipeline ensured"));
                             for (i, card) in scene.cards[..card_count].iter().enumerate() {
                                 let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
                                 let bg = card
@@ -2076,7 +2388,7 @@ impl LiquidRenderer {
 
                 // Layer 1 (Overlay): Top bar, floating playback dock, slide-over drawer, HUD toasts
                 if overlay_panel_count > 0 {
-                    rpass.set_pipeline(&self.glass_pipeline);
+                    rpass.set_pipeline(self.glass_pipeline.as_ref().expect("glass_pipeline ensured"));
                     rpass.set_bind_group(0, &self.glass_bg, &[]);
                     rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
                     rpass.draw(

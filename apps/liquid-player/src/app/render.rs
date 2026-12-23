@@ -729,12 +729,18 @@ impl LiquidPlayerApp {
                 if presented && self.rendered_frames == 0 {
                     crate::boot::mark("render.first_frame_presented");
                     crate::boot::mark_once("t_first_glass_present");
+                    // Tier-1 pipelines prewarm off-thread now that the
+                    // first glass frame is on screen.
+                    renderer.start_deferred_prewarm(gpu);
                 }
                 if presented
                     && self.anim.page == AppPage::Playing
                     && self.has_live_video
                 {
                     crate::boot::mark_once("t_first_video_present");
+                    // Deferred full font scan starts only now: after
+                    // the first video frame, on a low-priority thread.
+                    renderer.start_font_backfill("first_video");
                 }
                 // White-window C: the first true liquid-glass frame is
                 // on the swapchain; only now does the window become
