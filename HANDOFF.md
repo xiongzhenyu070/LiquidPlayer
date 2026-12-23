@@ -1,3 +1,7 @@
+## 2026-12-23 | Muse | `ai/muse/boot-optimize` step 1
+- **改动**：DX12 编译器探测——exe 同目录/cwd 有 dxcompiler.dll 时显式 DynamicDxc，否则 Dx12Compiler::Auto（静态 DXC/PATH/FXC 自动回退，WGPU_DX12_COMPILER 可覆盖）；sweep/acrylic×2 管线懒编译（首次触发时编，resize 只重建已存在管线的 bind group）；Candy/HDR 启动不预编 liquid_rust、首次切原生 SDR 时懒编；liquid_glass/ui_overlay 两份 eval_vector_icon 太阳/齿轮三角循环改预计算方向常量。未碰 PipelineCache、未写死显卡厂商。
+- **验证**：cargo check/test --workspace 全绿（含 DXC 探测单测），release 同一视频冷1热2：首帧 present 冷 3866 / 热 2779、2942ms，首视频帧 4900 / 3288、3565ms；Candy 首帧 1294ms、HDR(scRGB) 1327ms（liquid_rust 延后），Candy→原生 sweep 时懒编 liquid_rust 1641ms+sweep 48ms；本机无 dxcompiler.dll，日志确认 Auto/FXC 回退不崩。
+- **遗留**：随包 dxcompiler.dll+dxil.dll 需发版时放入 exe 同目录即可自动启用（本机无 DLL 未能实测 DXC 路径）；未合并 main、未 push。
 ## 2026-12-23 | Muse | `ai/muse/boot-optimize` step 3
 - **改动**：mpv 异步初始化——渲染器就绪立刻 request_redraw 出真液态玻璃首帧，首帧呈现后后台线程初始化 libmpv、经 UserEvent::MpvReady 挂回；带文件拉起先出真界面+玻璃转圈、就绪无缝 loadfile。未就绪操作排队（播放/字幕/音量/静音/倍速/暂停/seek/音轨/字幕轨/AV 设置），回主页取消排队播放，关窗后到达的引擎直接 drop 不挂回。附小修：first_video_frame_zero_copy 一次性标记。
 - **验证**：cargo check/test --workspace 全绿，release 同一视频冷1热2：首帧 present 冷 2737ms / 热 2836、2971ms，mpv 就绪挂回 2935 / 3051、3259ms，首个 zero-copy 视频帧 3577 / 3426、3614ms，mpv_frame_gen=733 正常播放（基线热首帧 present 3109/3298ms、首视频帧 3384/3764ms）。

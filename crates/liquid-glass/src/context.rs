@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 use wgpu::{
-    AdapterInfo, Backends, CompositeAlphaMode, Device, DeviceDescriptor, Dx12SwapchainKind,
+    AdapterInfo, Backends, CompositeAlphaMode, Device, DeviceDescriptor, Dx12Compiler,
+    Dx12SwapchainKind,
     Extent3d, Instance,
     InstanceDescriptor, InstanceFlags, PowerPreference, PresentMode, Queue, RequestAdapterOptions,
     Surface, SurfaceColorSpace, SurfaceConfiguration, Texture, TextureDescriptor, TextureDimension,
@@ -229,6 +230,14 @@ impl GpuContext {
                 // Respects `WGPU_DX12_PRESENTATION_SYSTEM` override (e.g. `hwnd` for RenderDoc).
                 inst_desc.backend_options.dx12.presentation_system =
                     Dx12SwapchainKind::DxgiFromVisual.with_env();
+                // Boot step 1: DXC compiles WGSL->DXIL far faster than the
+                // legacy FXC path. Probe for a side-by-side dxcompiler.dll
+                // (next to the exe, then cwd); when present use it
+                // explicitly, otherwise `Auto` lets wgpu try a
+                // statically-linked DXC / PATH lookup and silently fall
+                // back to FXC. `WGPU_DX12_COMPILER` still overrides.
+                inst_desc.backend_options.dx12.shader_compiler =
+                    probe_dx12_compiler().with_env();
             }
 
             let _bt=std::time::Instant::now();
@@ -483,5 +492,74 @@ impl GpuContext {
         self.surface.configure(&self.device, &self.config);
         self.targets =
             OffscreenTargets::new(&self.device, new_width, new_height, self.config.format);
+    }
+}
+
+/// Find a side-by-side `dxcompiler.dll` in the given directories.
+/// Returns the full path to the first one found.
+fn find_dxcompiler_in(dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    dirs.iter()
+        .map(|dir| dir.join("dxcompiler.dll"))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Choose the DX12 shader compiler: explicit dynamic DXC when a
+/// `dxcompiler.dll` ships next to the executable (or in the working
+/// directory, which covers dev runs), otherwise wgpu's `Auto` chain
+/// (static DXC -> PATH -> FXC fallback). Never fails: a missing DLL simply
+/// means the FXC path, exactly as before.
+fn probe_dx12_compiler() -> Dx12Compiler {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        if !dirs.contains(&cwd) {
+            dirs.push(cwd);
+        }
+    }
+    match find_dxcompiler_in(&dirs) {
+        Some(path) => {
+            let has_dxil = path
+                .parent()
+                .map(|dir| dir.join("dxil.dll").is_file())
+                .unwrap_or(false);
+            log::info!(
+                "DX12 shader compiler: dynamic DXC at {} (dxil.dll {})",
+                path.display(),
+                if has_dxil { "present" } else { "missing, DXC may still work" }
+            );
+            Dx12Compiler::DynamicDxc {
+                dxc_path: path.to_string_lossy().into_owned(),
+            }
+        }
+        None => {
+            log::info!(
+                "DX12 shader compiler: no side-by-side dxcompiler.dll, using Auto (FXC fallback)"
+            );
+            Dx12Compiler::Auto
+        }
+    }
+}
+
+#[cfg(test)]
+mod dxc_probe_tests {
+    use super::find_dxcompiler_in;
+
+    #[test]
+    fn finds_side_by_side_dxcompiler() {
+        let dir = std::env::temp_dir().join(format!(
+            "liquid-dxc-probe-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        assert!(find_dxcompiler_in(std::slice::from_ref(&dir)).is_none());
+        let dll = dir.join("dxcompiler.dll");
+        std::fs::write(&dll, b"stub").unwrap();
+        assert_eq!(find_dxcompiler_in(std::slice::from_ref(&dir)), Some(dll.clone()));
+        let _ = std::fs::remove_file(&dll);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

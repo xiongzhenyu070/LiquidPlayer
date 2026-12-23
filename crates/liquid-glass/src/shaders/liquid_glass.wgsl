@@ -245,10 +245,19 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
         // Sun icon: center core + 8 crisp rays
         let core = length(p) - 0.24;
         var rays = 1e5;
+        // Precomputed unit directions for k * pi/4, k = 0..8 (no per-pixel trig).
+        let dirs = array<vec2<f32>, 8>(
+            vec2<f32>(1.0, 0.0),
+            vec2<f32>(0.70710678, 0.70710678),
+            vec2<f32>(0.0, 1.0),
+            vec2<f32>(-0.70710678, 0.70710678),
+            vec2<f32>(-1.0, 0.0),
+            vec2<f32>(-0.70710678, -0.70710678),
+            vec2<f32>(0.0, -1.0),
+            vec2<f32>(0.70710678, -0.70710678),
+        );
         for (var i = 0u; i < 8u; i = i + 1u) {
-            let a = f32(i) * 0.78539816; // pi/4
-            let dir_r = vec2<f32>(cos(a), sin(a));
-            rays = min(rays, sd_segment(p, dir_r * 0.36, dir_r * 0.50) - 0.048);
+            rays = min(rays, sd_segment(p, dirs[i] * 0.36, dirs[i] * 0.50) - 0.048);
         }
         d = min(core, rays);
     } else if (icon_id == 17) {
@@ -261,10 +270,19 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
         let r = length(p);
         let ring = abs(r - 0.24) - 0.075;
         var teeth = 1e5;
+        // Precomputed unit directions for k * pi/4, k = 0..8 (no per-pixel trig).
+        let dirs = array<vec2<f32>, 8>(
+            vec2<f32>(1.0, 0.0),
+            vec2<f32>(0.70710678, 0.70710678),
+            vec2<f32>(0.0, 1.0),
+            vec2<f32>(-0.70710678, 0.70710678),
+            vec2<f32>(-1.0, 0.0),
+            vec2<f32>(-0.70710678, -0.70710678),
+            vec2<f32>(0.0, -1.0),
+            vec2<f32>(0.70710678, -0.70710678),
+        );
         for (var i = 0u; i < 8u; i = i + 1u) {
-            let a = f32(i) * 0.78539816;
-            let dir_t = vec2<f32>(cos(a), sin(a));
-            teeth = min(teeth, sd_segment(p, dir_t * 0.28, dir_t * 0.48) - 0.070);
+            teeth = min(teeth, sd_segment(p, dirs[i] * 0.28, dirs[i] * 0.48) - 0.070);
         }
         d = min(ring, teeth);
     } else if (icon_id == 19) {

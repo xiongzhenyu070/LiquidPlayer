@@ -448,7 +448,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             let _ = font_proxy.send_event(UserEvent::Tick);
         });
         let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
-        let renderer = LiquidRenderer::new(&gpu, locale, Some(font_wake));
+        let renderer = LiquidRenderer::new(&gpu, locale, Some(font_wake), self.anim.theme);
         crate::boot::span("resumed.renderer_total",_bt); let _bt=Instant::now();
         // Boot step 3: do NOT initialize libmpv here. The renderer is ready,
         // so request the first true liquid-glass frame immediately and let

@@ -29,6 +29,23 @@ use std::mem::size_of;
 use wgpu::util::DeviceExt;
 use wgpu::*;
 
+/// Boot step 1: pipelines that are not needed for every first frame are
+/// compiled lazily on first use instead of during renderer construction.
+pub(super) struct AcrylicPipelines {
+    prepare_bgl: BindGroupLayout,
+    prepare_pipeline: RenderPipeline,
+    prepare_bg: BindGroup,
+    merge_bgl: BindGroupLayout,
+    merge_pipeline: RenderPipeline,
+    merge_bg: BindGroup,
+}
+
+pub(super) struct SweepPipeline {
+    bgl: BindGroupLayout,
+    pipeline: RenderPipeline,
+    bg: BindGroup,
+}
+
 pub struct LiquidRenderer {
     linear_sampler: Sampler,
 
@@ -70,23 +87,19 @@ pub struct LiquidRenderer {
     ui_overlay_pipeline: RenderPipeline,
     card_glass_pipeline: RenderPipeline,
     card_glass_bg: BindGroup,
-    liquid_engine: liquid_rust::Renderer,
+    // `None` until first needed in Candy/HDR startup (boot step 1); eager
+    // when the initial frame is native-theme SDR, which needs it at once.
+    liquid_engine: Option<liquid_rust::Renderer>,
     glass_globals_buf: Buffer,
     glass_instance_buf: Buffer,
     glass_bg: BindGroup,
-    acrylic_prepare_bgl: BindGroupLayout,
-    acrylic_prepare_pipeline: RenderPipeline,
     acrylic_bridge_buf: Buffer,
-    acrylic_prepare_bg: BindGroup,
-    acrylic_merge_bgl: BindGroupLayout,
-    acrylic_merge_pipeline: RenderPipeline,
-    acrylic_merge_bg: BindGroup,
+    acrylic: Option<AcrylicPipelines>,
 
     // Pass 5 (on-demand only): Glass-Sweep full-screen theme transition
-    sweep_bgl: BindGroupLayout,
-    sweep_pipeline: RenderPipeline,
     sweep_uniform_buf: Buffer,
-    sweep_bg: BindGroup,
+    sweep: Option<SweepPipeline>,
+    target_format: TextureFormat,
 
     // Pass 4: Glyphon GPU Typography (split by UiLayer so Overlay glass strictly occludes Content text)
     font_system: FontSystem,
@@ -114,6 +127,7 @@ impl LiquidRenderer {
         ctx: &GpuContext,
         locale: &str,
         font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+        initial_theme: GlassTheme,
     ) -> Self {
         crate::boot::mark("renderer.enter");
         let _bt=Instant::now();
@@ -493,9 +507,18 @@ impl LiquidRenderer {
             }],
         });
         crate::boot::span("renderer.pipeline_glass_ui_cardglass_pre_liquidrust",_bt); let _bt=Instant::now();
-        let liquid_engine = liquid_rust::Renderer::new(device, srgb_view_format(target_format));
-
-        crate::boot::span("renderer.liquid_rust_new",_bt); let _bt=Instant::now();
+        // Boot step 1: liquid-rust is only used by the native theme in SDR.
+        // Candy/HDR startup defers its (expensive) pipeline compilation to
+        // the first frame that actually needs it.
+        let liquid_engine = if initial_theme == GlassTheme::LiquidNative && !ctx.hdr_active {
+            let engine = liquid_rust::Renderer::new(device, srgb_view_format(target_format));
+            crate::boot::span("renderer.liquid_rust_new",_bt);
+            Some(engine)
+        } else {
+            crate::boot::mark("renderer.liquid_rust_deferred");
+            None
+        };
+        let _bt=Instant::now();
         let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("liquid_glass_pipeline"),
             layout: Some(&glass_pl),
@@ -531,147 +554,27 @@ impl LiquidRenderer {
         );
 
         crate::boot::span("renderer.pipeline_glass",_bt); let _bt=Instant::now();
-        // --- Pass 5 (on-demand): Glass-Sweep transition pipeline ---
-        let sweep_shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("sweep_wgsl"),
-            source: ShaderSource::Wgsl(include_str!("../shaders/sweep.wgsl").into()),
-        });
-        let sweep_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("sweep_bgl"),
-            entries: &[
-                Self::tex_bgl_entry(0),
-                Self::tex_bgl_entry(1),
-                Self::sampler_bgl_entry(2),
-                Self::uniform_bgl_entry(3, false, size_of::<SweepUniforms>() as u64),
-            ],
-        });
-        let sweep_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("sweep_pl"),
-            bind_group_layouts: &[Some(&sweep_bgl)],
-            immediate_size: 0,
-        });
-        let sweep_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &sweep_pl,
-            &sweep_shader,
-            "vs_sweep",
-            "fs_sweep",
-            target_format,
-            None,
-        );
+        // Boot step 1: sweep + acrylic pipelines compile lazily on first
+        // use (theme transition / native transparent Home). Only their
+        // cheap uniform buffers are created up front. Note the acrylic
+        // bridge *is* needed by the first native transparent Home frame,
+        // so that launch path pays it in the first render instead of in
+        // construction; video launches and Candy/HDR skip it entirely
+        // until needed.
         let sweep_uniform_buf = device.create_buffer(&BufferDescriptor {
             label: Some("sweep_uniform_buf"),
             size: size_of::<SweepUniforms>() as u64,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sweep_bg = Self::build_sweep_bg(
-            device,
-            &sweep_bgl,
-            &linear_sampler,
-            &sweep_uniform_buf,
-            ctx,
-        );
-
-        crate::boot::span("renderer.pipeline_sweep",_bt); let _bt=Instant::now();
-        // --- Pass 2a/2b: Win11 Acrylic <-> liquid-rust Alpha-Preserving Bridge ---
-        let acrylic_prepare_shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("acrylic_prepare_wgsl"),
-            source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_prepare.wgsl").into()),
-        });
-        let acrylic_prepare_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("acrylic_prepare_bgl"),
-            entries: &[
-                Self::tex_bgl_entry(0),
-                Self::uniform_bgl_entry(1, false, 16),
-            ],
-        });
-        let acrylic_prepare_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("acrylic_prepare_pl"),
-            bind_group_layouts: &[Some(&acrylic_prepare_bgl)],
-            immediate_size: 0,
-        });
-        let acrylic_prepare_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &acrylic_prepare_pl,
-            &acrylic_prepare_shader,
-            "vs_main",
-            "fs_main",
-            target_format,
-            None,
-        );
         let acrylic_bridge_buf = device.create_buffer(&BufferDescriptor {
             label: Some("acrylic_bridge_uniform_buf"),
             size: 16,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let acrylic_prepare_bg = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("acrylic_prepare_bg"),
-            layout: &acrylic_prepare_bgl,
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: acrylic_bridge_buf.as_entire_binding(),
-                },
-            ],
-        });
-
-        let acrylic_merge_shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("acrylic_merge_wgsl"),
-            source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_merge.wgsl").into()),
-        });
-        let acrylic_merge_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("acrylic_merge_bgl"),
-            entries: &[
-                Self::tex_bgl_entry(0),
-                Self::tex_bgl_entry(1),
-                Self::tex_bgl_entry(2),
-                Self::uniform_bgl_entry(3, false, 16),
-            ],
-        });
-        let acrylic_merge_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("acrylic_merge_pl"),
-            bind_group_layouts: &[Some(&acrylic_merge_bgl)],
-            immediate_size: 0,
-        });
-        let acrylic_merge_pipeline = Self::make_fullscreen_pipeline(
-            device,
-            &acrylic_merge_pl,
-            &acrylic_merge_shader,
-            "vs_main",
-            "fs_main",
-            target_format,
-            None,
-        );
-        let acrylic_merge_bg = device.create_bind_group(&BindGroupDescriptor {
-            label: Some("acrylic_merge_bg"),
-            layout: &acrylic_merge_bgl,
-            entries: &[
-                BindGroupEntry {
-                    binding: 3,
-                    resource: acrylic_bridge_buf.as_entire_binding(),
-                },
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&ctx.targets.content_srgb_view),
-                },
-                BindGroupEntry {
-                    binding: 2,
-                    resource: BindingResource::TextureView(&ctx.targets.glass_out_srgb_view),
-                },
-            ],
-        });
-
-        crate::boot::span("renderer.pipeline_acrylic_x2",_bt); let _bt=Instant::now();
+        crate::boot::mark("renderer.sweep_acrylic_deferred");
+        crate::boot::span("renderer.lazy_pipeline_buffers",_bt); let _bt=Instant::now();
         // --- Pass 4: Glyphon GPU Typography ---
         // Boot step 2: load only the system UI font family now; the full
         // font library is scanned on a background thread and merged in
@@ -736,17 +639,11 @@ impl LiquidRenderer {
             glass_globals_buf,
             glass_instance_buf,
             glass_bg,
-            acrylic_prepare_bgl,
-            acrylic_prepare_pipeline,
             acrylic_bridge_buf,
-            acrylic_prepare_bg,
-            acrylic_merge_bgl,
-            acrylic_merge_pipeline,
-            acrylic_merge_bg,
-            sweep_bgl,
-            sweep_pipeline,
+            acrylic: None,
             sweep_uniform_buf,
-            sweep_bg,
+            sweep: None,
+            target_format,
             font_system,
             swash_cache,
             glyphon_viewport,
@@ -865,10 +762,99 @@ impl LiquidRenderer {
         );
     }
 
-    pub fn notify_resized(&mut self, ctx: &GpuContext) {
-        self.acrylic_prepare_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
+    // ---- Boot step 1: lazy pipeline construction ----
+
+    fn ensure_liquid_engine(&mut self, ctx: &GpuContext) {
+        if self.liquid_engine.is_none() {
+            let started = Instant::now();
+            self.liquid_engine = Some(liquid_rust::Renderer::new(
+                &ctx.device,
+                srgb_view_format(self.target_format),
+            ));
+            crate::boot::span("renderer.liquid_rust_lazy_new", started);
+            log::info!("Liquid-rust engine compiled lazily on first native SDR frame");
+        }
+    }
+
+    fn ensure_acrylic(&mut self, ctx: &GpuContext) {
+        if self.acrylic.is_some() {
+            return;
+        }
+        let started = Instant::now();
+        let device = &ctx.device;
+        let prepare_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("acrylic_prepare_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_prepare.wgsl").into()),
+        });
+        let prepare_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("acrylic_prepare_bgl"),
+            entries: &[Self::tex_bgl_entry(0), Self::uniform_bgl_entry(1, false, 16)],
+        });
+        let prepare_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("acrylic_prepare_pl"),
+            bind_group_layouts: &[Some(&prepare_bgl)],
+            immediate_size: 0,
+        });
+        let prepare_pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &prepare_pl,
+            &prepare_shader,
+            "vs_main",
+            "fs_main",
+            self.target_format,
+            None,
+        );
+        let prepare_bg =
+            Self::build_acrylic_prepare_bg(device, &prepare_bgl, &self.acrylic_bridge_buf, ctx);
+        let merge_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("acrylic_merge_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/acrylic_merge.wgsl").into()),
+        });
+        let merge_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("acrylic_merge_bgl"),
+            entries: &[
+                Self::tex_bgl_entry(0),
+                Self::tex_bgl_entry(1),
+                Self::tex_bgl_entry(2),
+                Self::uniform_bgl_entry(3, false, 16),
+            ],
+        });
+        let merge_pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("acrylic_merge_pl"),
+            bind_group_layouts: &[Some(&merge_bgl)],
+            immediate_size: 0,
+        });
+        let merge_pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &merge_pl,
+            &merge_shader,
+            "vs_main",
+            "fs_main",
+            self.target_format,
+            None,
+        );
+        let merge_bg =
+            Self::build_acrylic_merge_bg(device, &merge_bgl, &self.acrylic_bridge_buf, ctx);
+        self.acrylic = Some(AcrylicPipelines {
+            prepare_bgl,
+            prepare_pipeline,
+            prepare_bg,
+            merge_bgl,
+            merge_pipeline,
+            merge_bg,
+        });
+        crate::boot::span("renderer.pipeline_acrylic_x2_lazy", started);
+    }
+
+    fn build_acrylic_prepare_bg(
+        device: &Device,
+        bgl: &BindGroupLayout,
+        bridge_buf: &Buffer,
+        ctx: &GpuContext,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
             label: Some("acrylic_prepare_bg"),
-            layout: &self.acrylic_prepare_bgl,
+            layout: bgl,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
@@ -876,17 +862,25 @@ impl LiquidRenderer {
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: self.acrylic_bridge_buf.as_entire_binding(),
+                    resource: bridge_buf.as_entire_binding(),
                 },
             ],
-        });
-        self.acrylic_merge_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
+        })
+    }
+
+    fn build_acrylic_merge_bg(
+        device: &Device,
+        bgl: &BindGroupLayout,
+        bridge_buf: &Buffer,
+        ctx: &GpuContext,
+    ) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
             label: Some("acrylic_merge_bg"),
-            layout: &self.acrylic_merge_bgl,
+            layout: bgl,
             entries: &[
                 BindGroupEntry {
                     binding: 3,
-                    resource: self.acrylic_bridge_buf.as_entire_binding(),
+                    resource: bridge_buf.as_entire_binding(),
                 },
                 BindGroupEntry {
                     binding: 0,
@@ -901,7 +895,70 @@ impl LiquidRenderer {
                     resource: BindingResource::TextureView(&ctx.targets.glass_out_srgb_view),
                 },
             ],
+        })
+    }
+
+    fn ensure_sweep(&mut self, ctx: &GpuContext) {
+        if self.sweep.is_some() {
+            return;
+        }
+        let started = Instant::now();
+        let device = &ctx.device;
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("sweep_wgsl"),
+            source: ShaderSource::Wgsl(include_str!("../shaders/sweep.wgsl").into()),
         });
+        let bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("sweep_bgl"),
+            entries: &[
+                Self::tex_bgl_entry(0),
+                Self::tex_bgl_entry(1),
+                Self::sampler_bgl_entry(2),
+                Self::uniform_bgl_entry(3, false, size_of::<SweepUniforms>() as u64),
+            ],
+        });
+        let pl = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("sweep_pl"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let pipeline = Self::make_fullscreen_pipeline(
+            device,
+            &pl,
+            &shader,
+            "vs_sweep",
+            "fs_sweep",
+            self.target_format,
+            None,
+        );
+        let bg = Self::build_sweep_bg(
+            device,
+            &bgl,
+            &self.linear_sampler,
+            &self.sweep_uniform_buf,
+            ctx,
+        );
+        self.sweep = Some(SweepPipeline { bgl, pipeline, bg });
+        crate::boot::span("renderer.pipeline_sweep_lazy", started);
+    }
+
+    pub fn notify_resized(&mut self, ctx: &GpuContext) {
+        // Lazy pipelines only rebuild bind groups once they exist; if they
+        // are created later they bind the then-current targets directly.
+        if let Some(acrylic) = &mut self.acrylic {
+            acrylic.prepare_bg = Self::build_acrylic_prepare_bg(
+                &ctx.device,
+                &acrylic.prepare_bgl,
+                &self.acrylic_bridge_buf,
+                ctx,
+            );
+            acrylic.merge_bg = Self::build_acrylic_merge_bg(
+                &ctx.device,
+                &acrylic.merge_bgl,
+                &self.acrylic_bridge_buf,
+                ctx,
+            );
+        }
         let (down_steps, passthrough_bg) = Self::build_blur_chain(
             &ctx.device,
             &self.blur_bgl,
@@ -936,13 +993,15 @@ impl LiquidRenderer {
             &self.glass_globals_buf,
             ctx,
         );
-        self.sweep_bg = Self::build_sweep_bg(
-            &ctx.device,
-            &self.sweep_bgl,
-            &self.linear_sampler,
-            &self.sweep_uniform_buf,
-            ctx,
-        );
+        if let Some(sweep) = &mut self.sweep {
+            sweep.bg = Self::build_sweep_bg(
+                &ctx.device,
+                &sweep.bgl,
+                &self.linear_sampler,
+                &self.sweep_uniform_buf,
+                ctx,
+            );
+        }
     }
 
     /// Binds a triple-buffered ring of zero-copy shared VRAM textures.
@@ -1404,6 +1463,10 @@ impl LiquidRenderer {
 
             // PASS 2 (Native Apple Liquid Glass via `liquid-rust` + decoupled crisp vector overlay)
             if use_liquid_rust {
+                self.ensure_liquid_engine(ctx);
+                if !scene.is_video_mode && ctx.transparent_active {
+                    self.ensure_acrylic(ctx);
+                }
                 if !content_labels.is_empty() {
                     let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
                         label: Some("pass1c_content_labels_for_liquid"),
@@ -1549,11 +1612,11 @@ impl LiquidRenderer {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                        rpass.set_pipeline(&self.acrylic_prepare_pipeline);
-                        rpass.set_bind_group(0, &self.acrylic_prepare_bg, &[]);
+                        rpass.set_pipeline(&self.acrylic.as_ref().expect("acrylic ensured").prepare_pipeline);
+                        rpass.set_bind_group(0, &self.acrylic.as_ref().expect("acrylic ensured").prepare_bg, &[]);
                         rpass.draw(0..3, 0..1);
                     }
-                    self.liquid_engine.render(
+                    self.liquid_engine.as_mut().expect("liquid engine ensured").render(
                         &ctx.device,
                         &ctx.queue,
                         &mut encoder,
@@ -1583,12 +1646,12 @@ impl LiquidRenderer {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                        rpass.set_pipeline(&self.acrylic_merge_pipeline);
-                        rpass.set_bind_group(0, &self.acrylic_merge_bg, &[]);
+                        rpass.set_pipeline(&self.acrylic.as_ref().expect("acrylic ensured").merge_pipeline);
+                        rpass.set_bind_group(0, &self.acrylic.as_ref().expect("acrylic ensured").merge_bg, &[]);
                         rpass.draw(0..3, 0..1);
                     }
                 } else {
-                    self.liquid_engine.render(
+                    self.liquid_engine.as_mut().expect("liquid engine ensured").render(
                         &ctx.device,
                         &ctx.queue,
                         &mut encoder,
@@ -1896,6 +1959,7 @@ impl LiquidRenderer {
             }
 
             if use_sweep_target {
+                self.ensure_sweep(ctx);
                 let sw = scene.sweep.unwrap_or(SweepFrame {
                     origin: [screen_size[0] * 0.5, 40.0],
                     progress: 0.0,
@@ -1943,8 +2007,8 @@ impl LiquidRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                rpass.set_pipeline(&self.sweep_pipeline);
-                rpass.set_bind_group(0, &self.sweep_bg, &[]);
+                rpass.set_pipeline(&self.sweep.as_ref().expect("sweep ensured").pipeline);
+                rpass.set_bind_group(0, &self.sweep.as_ref().expect("sweep ensured").bg, &[]);
                 rpass.draw(0..3, 0..1);
             }
         }
