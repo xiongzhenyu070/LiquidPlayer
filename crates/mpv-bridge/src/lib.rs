@@ -5,6 +5,7 @@
 //!   `VK_KHR_external_memory_win32` with ZERO CPU pixel copy.
 //! - Fallback Path (SW): `hwdec=auto-copy` + `MPV_RENDER_API_TYPE_SW` 256-byte row-aligned upload.
 
+pub mod boot;
 pub mod d3d11_interop;
 pub mod ffi;
 pub mod state;
@@ -69,7 +70,10 @@ impl MpvEngine {
         av_opts: MpvAvOptions,
         on_frame_ready: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, String> {
+        crate::boot::mark("mpv.enter");
+        let _bt=std::time::Instant::now();
         let api = Arc::new(MpvApi::load()?);
+        crate::boot::span("mpv.dll_load_api",_bt); let _bt=std::time::Instant::now();
         log::info!(
             "Loaded libmpv-2.dll from {} (API version 0x{:x})",
             api.loaded_path.display(),
@@ -81,6 +85,7 @@ impl MpvEngine {
             return Err("mpv_create() returned NULL".to_string());
         }
 
+        crate::boot::span("mpv.create_handle",_bt); let _bt=std::time::Instant::now();
         let mut d3d11_interop: Option<Arc<D3D11Interop>> = None;
         if allow_d3d11_zero_copy {
             match D3D11Interop::new_matching_adapter(vendor_id, device_id) {
@@ -97,6 +102,7 @@ impl MpvEngine {
             }
         }
 
+        crate::boot::span("mpv.d3d11_interop_new",_bt); let _bt=std::time::Instant::now();
         // Configure high-end playback, HDR10+ / Dolby Vision tone-mapping & hardware decoding
         Self::set_opt_str(&api, handle, "vo", "libmpv")?;
         let _ = Self::set_opt_str(&api, handle, "force-window", "no");
@@ -159,7 +165,9 @@ impl MpvEngine {
             let _ = Self::set_opt_str(&api, handle, "target-prim", "bt.709");
         }
 
+        crate::boot::span("mpv.set_opts_all",_bt); let _bt=std::time::Instant::now();
         let rc = unsafe { (api.initialize)(handle) };
+        crate::boot::span("mpv.initialize",_bt); let _bt=std::time::Instant::now();
         if rc < 0 {
             unsafe { (api.terminate_destroy)(handle) };
             return Err(format!("mpv_initialize failed: {}", Self::err_str(&api, rc)));
@@ -247,6 +255,7 @@ impl MpvEngine {
         }
 
         // Observe playback & media codec/HDR properties
+        crate::boot::span("mpv.render_context_create",_bt); let _bt=std::time::Instant::now();
         Self::observe(&api, handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
         Self::observe(&api, handle, 2, "duration", MPV_FORMAT_DOUBLE);
         Self::observe(&api, handle, 3, "pause", MPV_FORMAT_FLAG);
@@ -273,6 +282,7 @@ impl MpvEngine {
         Self::observe(&api, handle, 24, "video-params/max-cll", MPV_FORMAT_DOUBLE);
         Self::observe(&api, handle, 25, "audio-codec", MPV_FORMAT_STRING);
 
+        crate::boot::span("mpv.observe_25_props",_bt); let _bt=std::time::Instant::now();
         let wake_signal = Arc::new(WakeSignal::new());
         let wake_raw_ptr = Arc::as_ptr(&wake_signal);
         unsafe {
@@ -346,6 +356,8 @@ impl MpvEngine {
             })
             .map_err(|e| format!("spawn mpv-event-worker failed: {e}"))?;
 
+        crate::boot::span("mpv.worker_threads_spawn",_bt);
+        crate::boot::mark("mpv.done");
         Ok(Self {
             api,
             handle: RawHandlePtr(handle),

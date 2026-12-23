@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
 mod app;
+mod boot;
 mod config;
 mod i18n;
 mod library;
@@ -106,7 +107,10 @@ fn parse_cli_args() -> CliArgs {
 }
 
 fn main() {
+    boot::mark("main.enter");
+    let _bt=std::time::Instant::now();
     let cli = parse_cli_args();
+    boot::span("main.parse_cli",_bt); let _bt=std::time::Instant::now();
     let is_isolated_test = cli.smoke_ms.is_some()
         || cli.demo_sweep.is_some()
         || cli.demo_settings.is_some()
@@ -121,9 +125,12 @@ fn main() {
         Some(guard)
     };
 
+    boot::span("main.single_instance",_bt); let _bt=std::time::Instant::now();
     init_logging();
+    boot::span("main.init_logging",_bt); let _bt=std::time::Instant::now();
     i18n::init_system_language();
 
+    boot::span("main.i18n",_bt); let _bt=std::time::Instant::now();
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
@@ -132,6 +139,7 @@ fn main() {
         }
     };
 
+    boot::span("main.event_loop_build",_bt); let _bt=std::time::Instant::now();
     let proxy = event_loop.create_proxy();
     if !is_isolated_test {
         single_instance::spawn_ipc_listener(proxy.clone());
@@ -145,6 +153,8 @@ fn main() {
         cli.demo_preview,
         proxy,
     );
+    boot::span("main.app_new_total",_bt);
+    boot::mark("main.run_app_enter");
     if let Err(e) = event_loop.run_app(&mut app) {
         log::error!("EventLoop exited with error: {e}");
     }

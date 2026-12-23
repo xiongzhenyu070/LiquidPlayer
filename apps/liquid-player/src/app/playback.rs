@@ -117,6 +117,8 @@ impl LiquidPlayerApp {
     }
 
     pub(super) fn open_files_and_play(&mut self, files: &[PathBuf]) {
+        crate::boot::mark("playback.open_files_enter");
+        let _bt=std::time::Instant::now();
         self.stop_preview();
         let mut first_media_idx: Option<usize> = None;
         let mut pending_subs: Vec<PathBuf> = Vec::new();
@@ -133,9 +135,11 @@ impl LiquidPlayerApp {
                 }
             }
         }
+        crate::boot::span("playback.library_add_or_touch",_bt); let _bt=std::time::Instant::now();
         if let Some(idx) = first_media_idx {
             self.play_library_index(idx);
         }
+        crate::boot::span("playback.play_library_index_call",_bt);
         if !pending_subs.is_empty() {
             if let Some(ref mpv) = self.mpv {
                 for sub in &pending_subs {

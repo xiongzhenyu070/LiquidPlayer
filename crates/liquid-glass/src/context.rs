@@ -215,6 +215,7 @@ impl GpuContext {
             (Backends::GL, "OpenGL"),
         ];
 
+        crate::boot::mark("gpu.enter");
         let mut chosen = None;
         for (backend_flag, label) in candidates {
             let mut inst_desc = InstanceDescriptor::new_with_display_handle(Box::new(
@@ -230,11 +231,14 @@ impl GpuContext {
                     Dx12SwapchainKind::DxgiFromVisual.with_env();
             }
 
+            let _bt=std::time::Instant::now();
             let instance = Instance::new(inst_desc);
+            crate::boot::span(&format!("gpu.{label}.instance_new"),_bt); let _bt=std::time::Instant::now();
             let Ok(surface) = instance.create_surface(Arc::clone(&window)) else {
                 continue;
             };
 
+            crate::boot::span(&format!("gpu.{label}.create_surface"),_bt); let _bt=std::time::Instant::now();
             let adapter_res = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
                 power_preference: PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
@@ -242,7 +246,9 @@ impl GpuContext {
                 ..Default::default()
             }));
 
+            crate::boot::span(&format!("gpu.{label}.request_adapter"),_bt);
             if let Ok(adapter) = adapter_res {
+                let _bt=std::time::Instant::now();
                 let supported = adapter.features();
                 let mut required_features = wgpu::Features::empty();
                 if backend_flag == Backends::VULKAN
@@ -257,7 +263,9 @@ impl GpuContext {
                     ..Default::default()
                 };
 
-                if let Ok((device, queue)) = pollster::block_on(adapter.request_device(&dev_desc)) {
+                let _dev_res = pollster::block_on(adapter.request_device(&dev_desc));
+                crate::boot::span(&format!("gpu.{label}.request_device"),_bt);
+                if let Ok((device, queue)) = _dev_res {
                     let info = adapter.get_info();
                     let zc = backend_flag == Backends::DX12
                         || device
@@ -291,7 +299,9 @@ impl GpuContext {
             "No compatible Vulkan, DX12, or OpenGL graphics adapter found".to_string()
         })?;
 
+        let _bt=std::time::Instant::now();
         let caps = surface.get_capabilities(&adapter);
+        crate::boot::span("gpu.surface_capabilities",_bt); let _bt=std::time::Instant::now();
         let mut hdr_active = false;
         // Non-sRGB surface format so glass optics operate directly on sRGB-encoded values
         // matching bilalgursen/liquid-glass (WebGL2 premultiplied sRGB pipeline), unless scRGB HDR is requested and supported.
@@ -353,8 +363,10 @@ impl GpuContext {
             color_space: SurfaceColorSpace::Auto,
         };
         surface.configure(&device, &config);
+        crate::boot::span("gpu.surface_configure_and_caps_select",_bt); let _bt=std::time::Instant::now();
 
         let targets = OffscreenTargets::new(&device, width, height, format);
+        crate::boot::span("gpu.offscreen_targets",_bt);
 
         Ok(Self {
             instance,

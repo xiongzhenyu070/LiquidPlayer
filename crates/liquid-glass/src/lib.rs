@@ -1,5 +1,6 @@
 //! `liquid-glass` — Reusable Vulkan-first Apple Liquid Glass UI & RK4 physics engine.
 
+pub mod boot;
 pub mod context;
 pub mod layout;
 pub mod physics;

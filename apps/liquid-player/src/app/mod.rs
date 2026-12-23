@@ -208,12 +208,16 @@ impl LiquidPlayerApp {
         event_proxy: EventLoopProxy<UserEvent>,
     ) -> Self {
         let now = Instant::now();
+        crate::boot::mark("app_new.enter");
+        let _bt=Instant::now();
         let config = AppConfig::load();
+        crate::boot::span("app_new.config_load",_bt); let _bt=Instant::now();
         let thumb_proxy = event_proxy.clone();
         let wake_on_thumb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = thumb_proxy.send_event(UserEvent::Tick);
         });
         let library = MediaLibrary::load_or_init(Some(wake_on_thumb));
+        crate::boot::span("app_new.library_load_or_init",_bt); let _bt=Instant::now();
         let mut anim = UiAnimator::new();
         anim.theme = config.glass_theme();
         anim.theme_morph.value = match anim.theme {
@@ -259,6 +263,7 @@ impl LiquidPlayerApp {
             );
         }
 
+        crate::boot::span("app_new.anim_init",_bt);
         Self {
             startup_files,
             smoke_exit_after_ms,
@@ -344,11 +349,15 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        crate::boot::mark("resumed.enter");
+        let _bt_all=Instant::now();
+        let _bt=Instant::now();
         if self.window.is_some() {
             return;
         }
 
         let icon = load_app_icon();
+        crate::boot::span("resumed.icon_decode",_bt); let _bt=Instant::now();
         let mut attrs = Window::default_attributes()
             .with_title("LiquidPlayer")
             .with_decorations(false)
@@ -372,6 +381,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
         };
 
+        crate::boot::span("resumed.window_create",_bt); let _bt=Instant::now();
         let gpu = match GpuContext::new(Arc::clone(&window), event_loop, self.config.hdr_output) {
             Ok(ctx) => ctx,
             Err(e) => {
@@ -381,7 +391,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
         };
 
+        crate::boot::span("resumed.gpu_context_total",_bt); let _bt=Instant::now();
         let renderer = LiquidRenderer::new(&gpu);
+        crate::boot::span("resumed.renderer_total",_bt); let _bt=Instant::now();
         let proxy = self.event_proxy.clone();
         let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = proxy.send_event(UserEvent::VideoFrameReady);
@@ -407,6 +419,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
         };
 
+        crate::boot::span("resumed.mpv_engine_total",_bt); let _bt=Instant::now();
         let toast_msg = if mpv.as_ref().map(|m| m.is_zero_copy()).unwrap_or(false) {
             crate::i18n::tr("硬件解码已就绪", "Hardware decoding ready").to_string()
         } else {
@@ -419,18 +432,25 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 m.set_volume(self.config.saved_volume);
             }
         }
+        crate::boot::span("resumed.toast_volume",_bt); let _bt=Instant::now();
         crate::window_fx::apply_window_rounding(&window, 16.0);
+        crate::boot::span("resumed.dwm_rounding",_bt); let _bt=Instant::now();
         crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
+        crate::boot::span("resumed.dwm_theme_acrylic",_bt);
         window.request_redraw();
+        crate::boot::mark("resumed.request_redraw_first");
 
         self.window = Some(window);
         self.gpu = Some(gpu);
         self.renderer = Some(renderer);
         self.mpv = mpv;
 
+        crate::boot::span("resumed.total_before_startup_files",_bt_all);
         let start_files = std::mem::take(&mut self.startup_files);
+        let _bt=Instant::now();
         if !start_files.is_empty() {
             self.open_files_and_play(&start_files);
+            crate::boot::span("resumed.open_startup_files",_bt);
         }
     }
 

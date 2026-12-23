@@ -396,6 +396,7 @@ impl LiquidPlayerApp {
                                     renderer.set_zero_copy_video_ring(gpu, arr);
                                     self.zero_copy_dims = dims;
                                 }
+                                if !self.has_active_zero_copy_frame { crate::boot::mark("render.first_video_frame_zero_copy"); }
                                 self.has_active_zero_copy_frame = true;
                                 zero_copy_mode = true;
                                 renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
@@ -612,6 +613,8 @@ impl LiquidPlayerApp {
                 if let Err(e) = renderer.render_frame(gpu, &scene) {
                     log::warn!("render_frame error: {e}");
                 }
+                if self.rendered_frames == 0 { crate::boot::mark("render.first_frame_presented"); }
+                if self.has_active_zero_copy_frame && self.rendered_frames < 3 { crate::boot::mark("render.zero_copy_frame_seen"); }
                 self.rendered_frames += 1;
                 self.last_ui = Some(built);
 

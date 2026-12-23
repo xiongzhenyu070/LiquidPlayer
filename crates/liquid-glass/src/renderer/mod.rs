@@ -20,6 +20,7 @@ use glyphon::{
     TextAtlas, TextRenderer, Viewport,
 };
 use std::collections::HashMap;
+use std::time::Instant;
 use std::mem::size_of;
 use wgpu::util::DeviceExt;
 use wgpu::*;
@@ -101,6 +102,8 @@ pub struct LiquidRenderer {
 
 impl LiquidRenderer {
     pub fn new(ctx: &GpuContext) -> Self {
+        crate::boot::mark("renderer.enter");
+        let _bt=Instant::now();
         let device = &ctx.device;
         let queue = &ctx.queue;
         let target_format = ctx.config.format;
@@ -126,6 +129,7 @@ impl LiquidRenderer {
             "video_frame_tex",
         );
 
+        crate::boot::span("renderer.sampler_video_tex",_bt); let _bt=Instant::now();
         // --- Pass 1a: Ambient + Video pipeline ---
         let ambient_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("ambient_video_wgsl"),
@@ -178,6 +182,7 @@ impl LiquidRenderer {
             ],
         });
 
+        crate::boot::span("renderer.pipeline_ambient",_bt); let _bt=Instant::now();
         // --- Pass 1b: 3D CoverFlow / Thumbnail Card pipeline ---
         let card_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("card_3d_wgsl"),
@@ -234,6 +239,7 @@ impl LiquidRenderer {
             &card_uniform_buf,
         );
 
+        crate::boot::span("renderer.pipeline_card",_bt); let _bt=Instant::now();
         // --- Pass 2: Dual-Kawase Blur & Passthrough ---
         let blur_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("blur_wgsl"),
@@ -322,6 +328,7 @@ impl LiquidRenderer {
             ctx,
         );
 
+        crate::boot::span("renderer.pipeline_blur_x3",_bt); let _bt=Instant::now();
         // --- Pass 3: Instanced Liquid Glass ---
         let glass_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("liquid_glass_wgsl"),
@@ -472,8 +479,10 @@ impl LiquidRenderer {
                 resource: glass_globals_buf.as_entire_binding(),
             }],
         });
+        crate::boot::span("renderer.pipeline_glass_ui_cardglass_pre_liquidrust",_bt); let _bt=Instant::now();
         let liquid_engine = liquid_rust::Renderer::new(device, srgb_view_format(target_format));
 
+        crate::boot::span("renderer.liquid_rust_new",_bt); let _bt=Instant::now();
         let glass_pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("liquid_glass_pipeline"),
             layout: Some(&glass_pl),
@@ -508,6 +517,7 @@ impl LiquidRenderer {
             ctx,
         );
 
+        crate::boot::span("renderer.pipeline_glass",_bt); let _bt=Instant::now();
         // --- Pass 5 (on-demand): Glass-Sweep transition pipeline ---
         let sweep_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("sweep_wgsl"),
@@ -550,6 +560,7 @@ impl LiquidRenderer {
             ctx,
         );
 
+        crate::boot::span("renderer.pipeline_sweep",_bt); let _bt=Instant::now();
         // --- Pass 2a/2b: Win11 Acrylic <-> liquid-rust Alpha-Preserving Bridge ---
         let acrylic_prepare_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("acrylic_prepare_wgsl"),
@@ -647,8 +658,10 @@ impl LiquidRenderer {
             ],
         });
 
+        crate::boot::span("renderer.pipeline_acrylic_x2",_bt); let _bt=Instant::now();
         // --- Pass 4: Glyphon GPU Typography ---
         let font_system = FontSystem::new();
+        crate::boot::span("renderer.font_system_new_scan",_bt); let _bt=Instant::now();
         let preferred_candidates = [
             "Microsoft YaHei UI",
             "Microsoft YaHei",
@@ -669,6 +682,7 @@ impl LiquidRenderer {
         }
         log::info!("Selected UI typography family: {:?}", cjk_family_name);
 
+        crate::boot::span("renderer.font_family_select",_bt); let _bt=Instant::now();
         let swash_cache = SwashCache::new();
         let glyphon_cache = GlyphonCache::new(device);
         let glyphon_viewport = Viewport::new(device, &glyphon_cache);
@@ -683,6 +697,7 @@ impl LiquidRenderer {
             None,
         );
 
+        crate::boot::span("renderer.text_atlas_renderers",_bt); let _bt=Instant::now();
         Self {
             linear_sampler,
             ambient_bgl,
