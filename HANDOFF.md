@@ -1,3 +1,8 @@
+## 2026-12-24 | Muse | `ai/muse/boot-optimize` performance wrap-up + install
+- **验证**：cargo check/test --workspace 全绿（18 tests，1 个既有 font_boot warning）；release 绿；Inno 打包 dist/LiquidPlayer-Setup-1.0.0.exe（51,621,205B，含 DXC dll+licences）覆盖安装到 Local\Programs\LiquidPlayer（exe 11,498,496B + dxcompiler 22,462,304B + dxil 2,070,824B），config.json sha256 安装前后一致未碰。
+- **计时**（安装版+DXC，同视频 2026-02-16 13-28-29.mp4）：冷1 shown_first_present 1011ms / 首视频帧 2717ms；热2 shown 1023/996ms / 首视频帧 2086/2046ms。主页 smoke 满帧流光（144Hz，约 1550 帧/12s 主页、播放页不抢）。
+- **截图**：shots/home-flow-dark.png（PrintWindow，原生+深色，深底未洗白；2s 间隔两图 30,029px 变化证流光在动、幅度克制）。
+- **遗留**：未合并 main、未 push；糖果主题流光未真机截图（不改用户 config），shader 已随 DXC 编译通过。
 ## 2026-12-24 | Muse | `ai/muse/boot-optimize` DXC crash root-cause + FXC isolation
 - **根因**：不是崩溃挂死，是 `card_glass_pipeline`（及随后 `liquid_glass`）DXC 编译报 E_INVALIDARG 0x80070057，wgpu fatal panic 杀 renderer-init。探针二分定位：标量嵌套 `select(select(..),select(..),bool)` 让 naga 生成 DXC 拒绝的 HLSL（FXC 接受）；三处改等价 `mix(..,f32(bool))`（card_glass bright_damp、liquid_glass under_luma/candy_self_floor），探针与真机 DXC 均过。vendor dll 原是 v1.8.2505 与 README 钉的 v1.10.2611 不符，已换钉版（hash/签名与 README 一致，Valid/Microsoft）。
 - **隔离**：GpuContext 记 dxc_active；RendererFailed 且 DXC 在用时进程内强制 `WGPU_DX12_COMPILER=fxc` 重建 GPU+renderer 一次（spawn_renderer 抽 helper 共用），FXC 再失败才退出。故意回退坏 shader 实测：DXC 失败→自动 FXC 重建→shown 4597ms、smoke 干净退出。
