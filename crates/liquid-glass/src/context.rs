@@ -12,6 +12,7 @@ use wgpu::{
 };
 use winit::{event_loop::ActiveEventLoop, window::Window};
 
+#[derive(Clone)]
 pub struct OffscreenTargets {
     pub scene_tex: Texture,
     /// Full mip-chain view (`0..mip_count`) for continuous trilinear `textureSampleLevel` in Pass 3

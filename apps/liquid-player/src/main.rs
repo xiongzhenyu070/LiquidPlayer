@@ -24,6 +24,10 @@ pub enum UserEvent {
     /// Boot step 3: libmpv finished initializing on the background thread.
     MpvReady(Box<mpv_bridge::MpvEngine>),
     MpvFailed(String),
+    /// White-window step: renderer (all pipeline compilation) finished on
+    /// the background thread; mount it and present the first frame before
+    /// the hidden window is shown.
+    RendererReady(Box<liquid_glass::LiquidRenderer>),
 }
 
 impl std::fmt::Debug for UserEvent {
@@ -37,6 +41,7 @@ impl std::fmt::Debug for UserEvent {
             }
             UserEvent::MpvReady(_) => write!(f, "MpvReady(..)"),
             UserEvent::MpvFailed(err) => f.debug_tuple("MpvFailed").field(err).finish(),
+            UserEvent::RendererReady(_) => write!(f, "RendererReady(..)"),
         }
     }
 }

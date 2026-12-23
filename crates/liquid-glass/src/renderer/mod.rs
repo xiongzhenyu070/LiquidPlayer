@@ -15,7 +15,7 @@ pub mod types;
 
 pub use types::*;
 
-use crate::context::{srgb_view_format, GpuContext};
+use crate::context::{srgb_view_format, GpuContext, OffscreenTargets};
 use glyphon::{
     Buffer as TextBuffer, Cache as GlyphonCache, Family, FontSystem, Resolution, SwashCache,
     TextAtlas, TextRenderer, Viewport,
@@ -129,11 +129,39 @@ impl LiquidRenderer {
         font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
         initial_theme: GlassTheme,
     ) -> Self {
+        Self::new_parts(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            ctx.config.format,
+            ctx.hdr_active,
+            ctx.targets.clone(),
+            locale,
+            font_wake,
+            initial_theme,
+        )
+    }
+
+    /// Construct from cloneable wgpu handles only (`Device`/`Queue` and the
+    /// offscreen target views are `Send + Sync` Arc handles), so the whole
+    /// pipeline-compilation cost can run on a background thread while the
+    /// main thread keeps pumping the winit event loop with the window
+    /// still hidden (white-window step A+B+C). The finished renderer is
+    /// sent back to the main thread and mounted before the first frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_parts(
+        device_owned: Device,
+        queue_owned: Queue,
+        target_format: TextureFormat,
+        hdr_active: bool,
+        targets: OffscreenTargets,
+        locale: &str,
+        font_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+        initial_theme: GlassTheme,
+    ) -> Self {
         crate::boot::mark("renderer.enter");
         let _bt=Instant::now();
-        let device = &ctx.device;
-        let queue = &ctx.queue;
-        let target_format = ctx.config.format;
+        let device = &device_owned;
+        let queue = &queue_owned;
 
         let linear_sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("liquid_linear_sampler"),
@@ -334,7 +362,7 @@ impl LiquidRenderer {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(&ctx.targets.scene_view),
+                    resource: BindingResource::TextureView(&targets.scene_view),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -352,7 +380,7 @@ impl LiquidRenderer {
             &blur_bgl,
             &linear_sampler,
             &passthrough_dummy_buf,
-            ctx,
+            &targets,
         );
 
         crate::boot::span("renderer.pipeline_blur_x3",_bt); let _bt=Instant::now();
@@ -510,7 +538,7 @@ impl LiquidRenderer {
         // Boot step 1: liquid-rust is only used by the native theme in SDR.
         // Candy/HDR startup defers its (expensive) pipeline compilation to
         // the first frame that actually needs it.
-        let liquid_engine = if initial_theme == GlassTheme::LiquidNative && !ctx.hdr_active {
+        let liquid_engine = if initial_theme == GlassTheme::LiquidNative && !hdr_active {
             let engine = liquid_rust::Renderer::new(device, srgb_view_format(target_format));
             crate::boot::span("renderer.liquid_rust_new",_bt);
             Some(engine)
@@ -550,7 +578,7 @@ impl LiquidRenderer {
             &glass_bgl,
             &linear_sampler,
             &glass_globals_buf,
-            ctx,
+            &targets,
         );
 
         crate::boot::span("renderer.pipeline_glass",_bt); let _bt=Instant::now();
@@ -936,7 +964,7 @@ impl LiquidRenderer {
             &bgl,
             &self.linear_sampler,
             &self.sweep_uniform_buf,
-            ctx,
+            &ctx.targets,
         );
         self.sweep = Some(SweepPipeline { bgl, pipeline, bg });
         crate::boot::span("renderer.pipeline_sweep_lazy", started);
@@ -964,7 +992,7 @@ impl LiquidRenderer {
             &self.blur_bgl,
             &self.linear_sampler,
             &self.passthrough_dummy_buf,
-            ctx,
+            &ctx.targets,
         );
         self.backdrop_blur_bg = ctx.device.create_bind_group(&BindGroupDescriptor {
             label: Some("backdrop_blur_bg"),
@@ -991,7 +1019,7 @@ impl LiquidRenderer {
             &self.glass_bgl,
             &self.linear_sampler,
             &self.glass_globals_buf,
-            ctx,
+            &ctx.targets,
         );
         if let Some(sweep) = &mut self.sweep {
             sweep.bg = Self::build_sweep_bg(
@@ -999,7 +1027,7 @@ impl LiquidRenderer {
                 &sweep.bgl,
                 &self.linear_sampler,
                 &self.sweep_uniform_buf,
-                ctx,
+                &ctx.targets,
             );
         }
     }
@@ -1163,24 +1191,27 @@ impl LiquidRenderer {
         self.cover_textures.contains_key(&cover_id)
     }
 
-    pub fn render_frame(&mut self, ctx: &mut GpuContext, scene: &FrameScene<'_>) -> Result<(), String> {
+    /// Returns `Ok(true)` when a frame was actually presented, `Ok(false)`
+    /// when the surface was not ready (timeout/occluded/outdated) so the
+    /// caller can keep the window hidden until the first real present.
+    pub fn render_frame(&mut self, ctx: &mut GpuContext, scene: &FrameScene<'_>) -> Result<bool, String> {
         self.poll_font_backfill();
         let sw_w = ctx.config.width;
         let sw_h = ctx.config.height;
         if sw_w == 0 || sw_h == 0 {
-            return Ok(());
+            return Ok(false);
         }
 
         let frame = match ctx.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(f) | CurrentSurfaceTexture::Suboptimal(f) => f,
-            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(()),
+            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return Ok(false),
             CurrentSurfaceTexture::Outdated => {
                 ctx.surface.configure(&ctx.device, &ctx.config);
-                return Ok(());
+                return Ok(false);
             }
             CurrentSurfaceTexture::Lost => {
                 ctx.surface.configure(&ctx.device, &ctx.config);
-                return Ok(());
+                return Ok(false);
             }
             CurrentSurfaceTexture::Validation => {
                 return Err("Surface validation error".to_string());
@@ -2021,7 +2052,7 @@ impl LiquidRenderer {
             self.overlay_text_atlas.trim();
         }
         let _ = &self.fallback_cover_tex;
-        Ok(())
+        Ok(true)
     }
 
 }

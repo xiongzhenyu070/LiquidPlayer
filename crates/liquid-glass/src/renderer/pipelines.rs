@@ -1,6 +1,6 @@
 use super::types::{BlurStepBind, BlurUniforms, CardUniformsPadded};
 use super::LiquidRenderer;
-use crate::context::GpuContext;
+use crate::context::OffscreenTargets;
 use wgpu::util::DeviceExt;
 use wgpu::*;
 
@@ -10,7 +10,7 @@ impl LiquidRenderer {
         blur_bgl: &BindGroupLayout,
         sampler: &Sampler,
         passthrough_buf: &Buffer,
-        ctx: &GpuContext,
+        targets: &OffscreenTargets,
     ) -> (Vec<BlurStepBind>, BindGroup) {
         let mk_step = |src_view: &TextureView, src_w: u32, src_h: u32, offset: f32| -> BlurStepBind {
             let u = BlurUniforms {
@@ -47,7 +47,7 @@ impl LiquidRenderer {
             }
         };
 
-        let mip_views = &ctx.targets.scene_mip_views;
+        let mip_views = &targets.scene_mip_views;
         let mut down_steps = Vec::with_capacity(mip_views.len().saturating_sub(1));
         for i in 0..mip_views.len().saturating_sub(1) {
             let (ref src_view, w, h) = mip_views[i];
@@ -60,7 +60,7 @@ impl LiquidRenderer {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(ctx.targets.scene_base_view()),
+                    resource: BindingResource::TextureView(targets.scene_base_view()),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -81,7 +81,7 @@ impl LiquidRenderer {
         glass_bgl: &BindGroupLayout,
         sampler: &Sampler,
         globals_buf: &Buffer,
-        ctx: &GpuContext,
+        targets: &OffscreenTargets,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("glass_bg"),
@@ -89,7 +89,7 @@ impl LiquidRenderer {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(&ctx.targets.scene_view),
+                    resource: BindingResource::TextureView(&targets.scene_view),
                 },
                 BindGroupEntry {
                     binding: 1,
@@ -108,7 +108,7 @@ impl LiquidRenderer {
         sweep_bgl: &BindGroupLayout,
         sampler: &Sampler,
         sweep_buf: &Buffer,
-        ctx: &GpuContext,
+        targets: &OffscreenTargets,
     ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("sweep_bg"),
@@ -116,11 +116,11 @@ impl LiquidRenderer {
             entries: &[
                 BindGroupEntry {
                     binding: 0,
-                    resource: BindingResource::TextureView(&ctx.targets.sweep_old_view),
+                    resource: BindingResource::TextureView(&targets.sweep_old_view),
                 },
                 BindGroupEntry {
                     binding: 1,
-                    resource: BindingResource::TextureView(&ctx.targets.sweep_new_view),
+                    resource: BindingResource::TextureView(&targets.sweep_new_view),
                 },
                 BindGroupEntry {
                     binding: 2,

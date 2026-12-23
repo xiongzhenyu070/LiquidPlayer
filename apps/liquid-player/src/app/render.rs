@@ -698,10 +698,38 @@ impl LiquidPlayerApp {
                     labels: &built.labels,
                 };
 
-                if let Err(e) = renderer.render_frame(gpu, &scene) {
-                    log::warn!("render_frame error: {e}");
+                let presented = match renderer.render_frame(gpu, &scene) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        log::warn!("render_frame error: {e}");
+                        false
+                    }
+                };
+                if presented && self.rendered_frames == 0 {
+                    crate::boot::mark("render.first_frame_presented");
                 }
-                if self.rendered_frames == 0 { crate::boot::mark("render.first_frame_presented"); }
+                // White-window C: the first true liquid-glass frame is
+                // on the swapchain; only now does the window become
+                // visible, so the user never sees a white/ghost window.
+                if presented && !self.window_shown {
+                    // Inlined (not show_window_once) because win/gpu/
+                    // renderer field borrows are still live here.
+                    self.window_shown = true;
+                    crate::window_fx::apply_window_rounding(win, 16.0);
+                    crate::window_fx::apply_window_theme(
+                        win,
+                        self.anim.color_scheme == ColorScheme::Dark,
+                    );
+                    win.set_visible(true);
+                    win.focus_window();
+                    if self.pending_focus_on_show {
+                        self.pending_focus_on_show = false;
+                        win.set_minimized(false);
+                        win.focus_window();
+                    }
+                    crate::boot::mark("window.shown_first_present");
+                    log::info!("Window shown (first_present)");
+                }
                 if self.has_active_zero_copy_frame && self.rendered_frames < 3 { crate::boot::mark("render.zero_copy_frame_seen"); }
                 self.rendered_frames += 1;
                 self.last_ui = Some(built);

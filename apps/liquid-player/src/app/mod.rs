@@ -224,6 +224,13 @@ pub struct LiquidPlayerApp {
     last_ui: Option<BuiltUi>,
     event_proxy: EventLoopProxy<UserEvent>,
 
+    /// White-window A+B+C: window created hidden, DWM acrylic/rounding
+    /// applied before show, renderer compiled on a background thread,
+    /// window shown only after the first true glass frame presents.
+    window_shown: bool,
+    renderer_loading: bool,
+    renderer_ready_at: Option<Instant>,
+    pending_focus_on_show: bool,
     mpv_state: MpvState,
     pending_ops: PendingMpvOps,
     mpv_spawn_params: Option<MpvSpawnParams>,
@@ -339,6 +346,10 @@ impl LiquidPlayerApp {
             glass_opacity_bar_rect: None,
             last_ui: None,
             event_proxy,
+            window_shown: false,
+            renderer_loading: false,
+            renderer_ready_at: None,
+            pending_focus_on_show: false,
             mpv_state: MpvState::NotStarted,
             pending_ops: PendingMpvOps::default(),
             mpv_spawn_params: None,
@@ -354,6 +365,80 @@ impl LiquidPlayerApp {
 
 }
 
+impl LiquidPlayerApp {
+    /// Mount the background-compiled renderer, open any queued startup
+    /// files, and request the first frame. The window stays hidden until
+    /// that frame actually presents (see render.rs), with a timed
+    /// fallback in `about_to_wait` so the app can never stay invisible.
+    fn on_renderer_ready(&mut self, renderer: Box<LiquidRenderer>) {
+        if self.closing {
+            log::info!("renderer-init: ready after close requested, dropping renderer");
+            return;
+        }
+        self.renderer_loading = false;
+        self.renderer = Some(*renderer);
+        self.on_renderer_ready_mounted();
+    }
+
+    fn on_renderer_ready_mounted(&mut self) {
+        crate::boot::mark("renderer_async.ready_mounted");
+        self.renderer_ready_at = Some(Instant::now());
+        self.mpv_spawn_fallback_at = Some(Instant::now() + Duration::from_millis(700));
+        // Rebuild bind groups against the current targets in case a
+        // resize landed while compilation was in flight.
+        if let (Some(ref gpu), Some(ref mut renderer)) = (&self.gpu, &mut self.renderer) {
+            renderer.notify_resized(gpu);
+        }
+        let start_files = std::mem::take(&mut self.startup_files);
+        if !start_files.is_empty() {
+            self.open_files_and_play(&start_files);
+            crate::boot::mark("renderer_async.open_startup_files");
+        }
+        crate::boot::mark("renderer_async.request_redraw_first");
+        // A hidden Win32 window may never receive RedrawRequested, so
+        // drive the first frame directly: present to the (hidden)
+        // DirectComposition swapchain, and render.rs shows the window
+        // only after that present succeeds. If the surface reports
+        // occluded, about_to_wait retries on its tick and finally
+        // falls back to showing after 1.5s.
+        self.render_redraw_frame();
+        if !self.window_shown {
+            if let Some(ref w) = self.window {
+                w.request_redraw();
+            }
+        }
+    }
+
+    /// Show the window exactly once, after the first true glass frame
+    /// has presented (or from the about_to_wait fallback).
+    pub(super) fn show_window_once(&mut self, reason: &str) {
+        if self.window_shown {
+            return;
+        }
+        self.window_shown = true;
+        if let Some(ref w) = self.window {
+            // Re-assert acrylic/rounding right before show in case DWM
+            // dropped them while the window was hidden.
+            crate::window_fx::apply_window_rounding(w, 16.0);
+            crate::window_fx::apply_window_theme(
+                w,
+                self.anim.color_scheme == ColorScheme::Dark,
+            );
+            w.set_visible(true);
+            w.focus_window();
+            if self.pending_focus_on_show {
+                self.pending_focus_on_show = false;
+                w.set_minimized(false);
+                w.focus_window();
+            }
+            w.request_redraw();
+        }
+        crate::boot::mark(&format!("window.shown_{reason}"));
+        log::info!("Window shown ({reason})");
+    }
+
+}
+
 impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
         match event {
@@ -363,6 +448,16 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
             }
             UserEvent::FilesPicked(files) => {
+                if self.renderer.is_none() {
+                    // Arrived before resumed/renderer mount (single-instance
+                    // forward during pipeline compilation): queue the files
+                    // and remember to focus once the window is shown.
+                    if !files.is_empty() {
+                        self.startup_files.extend(files);
+                    }
+                    self.pending_focus_on_show = true;
+                    return;
+                }
                 if let Some(ref w) = self.window {
                     w.set_minimized(false);
                     w.focus_window();
@@ -373,6 +468,9 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }
+            }
+            UserEvent::RendererReady(renderer) => {
+                self.on_renderer_ready(renderer);
             }
             UserEvent::MpvReady(engine) => {
                 self.on_mpv_ready(engine);
@@ -411,6 +509,12 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         crate::boot::span("resumed.icon_decode",_bt); let _bt=Instant::now();
         let mut attrs = Window::default_attributes()
             .with_title("LiquidPlayer")
+            // White-window A: create hidden. The window is only shown
+            // after DWM acrylic/rounding are applied AND the first true
+            // liquid-glass frame has presented, so there is no white
+            // flash and no visible-but-unresponsive window while the
+            // pipelines compile.
+            .with_visible(false)
             .with_decorations(false)
             .with_transparent(true)
             .with_inner_size(LogicalSize::new(1180.0, 720.0))
@@ -432,7 +536,12 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
         };
 
-        crate::boot::span("resumed.window_create",_bt); let _bt=Instant::now();
+        crate::boot::span("resumed.window_create_hidden",_bt); let _bt=Instant::now();
+        // White-window B: DWM acrylic backdrop + rounded corners + theme
+        // go on while the window is still hidden, before any show.
+        crate::window_fx::apply_window_rounding(&window, 16.0);
+        crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
+        crate::boot::span("resumed.dwm_acrylic_rounding_hidden",_bt); let _bt=Instant::now();
         let gpu = match GpuContext::new(Arc::clone(&window), event_loop, self.config.hdr_output) {
             Ok(ctx) => ctx,
             Err(e) => {
@@ -443,13 +552,54 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
 
         crate::boot::span("resumed.gpu_context_total",_bt); let _bt=Instant::now();
+        // White-window C: compile every pipeline on a background thread
+        // from cloneable wgpu Device/Queue handles. `resumed` returns
+        // immediately so the main thread keeps pumping messages (the
+        // hidden window can never be dragged into a "not responding"
+        // ghost); `UserEvent::RendererReady` mounts the renderer and
+        // the first presented frame triggers the show.
         let font_proxy = self.event_proxy.clone();
         let font_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = font_proxy.send_event(UserEvent::Tick);
         });
         let locale = if crate::i18n::is_en() { "en-US" } else { "zh-CN" };
-        let renderer = LiquidRenderer::new(&gpu, locale, Some(font_wake), self.anim.theme);
-        crate::boot::span("resumed.renderer_total",_bt); let _bt=Instant::now();
+        let theme = self.anim.theme;
+        let device = gpu.device.clone();
+        let queue = gpu.queue.clone();
+        let target_format = gpu.config.format;
+        let hdr_active = gpu.hdr_active;
+        let targets = gpu.targets.clone();
+        let ready_proxy = self.event_proxy.clone();
+        self.renderer_loading = true;
+        crate::boot::mark("renderer_async.spawn");
+        let spawned = std::thread::Builder::new()
+            .name("renderer-init".into())
+            .spawn(move || {
+                let renderer = LiquidRenderer::new_parts(
+                    device,
+                    queue,
+                    target_format,
+                    hdr_active,
+                    targets,
+                    locale,
+                    Some(font_wake),
+                    theme,
+                );
+                if ready_proxy
+                    .send_event(UserEvent::RendererReady(Box::new(renderer)))
+                    .is_err()
+                {
+                    log::info!("renderer-init: app closed during init, renderer dropped");
+                }
+            });
+        if let Err(e) = spawned {
+            log::error!("renderer-init: failed to spawn thread: {e}");
+            self.renderer_loading = false;
+            let renderer = LiquidRenderer::new(&gpu, locale, None, theme);
+            self.renderer = Some(renderer);
+            self.renderer_ready_at = Some(Instant::now());
+        }
+        crate::boot::span("resumed.renderer_spawned",_bt); let _bt=Instant::now();
         // Boot step 3: do NOT initialize libmpv here. The renderer is ready,
         // so request the first true liquid-glass frame immediately and let
         // `spawn_mpv_init` run on a background thread after that frame is
@@ -467,26 +617,21 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             zero_copy_capable: gpu.zero_copy_capable,
             av_opts,
         });
-        self.mpv_spawn_fallback_at = Some(Instant::now() + Duration::from_millis(700));
-        crate::boot::span("resumed.mpv_deferred",_bt); let _bt=Instant::now();
-        crate::window_fx::apply_window_rounding(&window, 16.0);
-        crate::boot::span("resumed.dwm_rounding",_bt); let _bt=Instant::now();
-        crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
-        crate::boot::span("resumed.dwm_theme_acrylic",_bt);
-        window.request_redraw();
-        crate::boot::mark("resumed.request_redraw_first");
+        // mpv spawn fallback is armed in `on_renderer_ready` (after the
+        // first frame), not here: the 700ms timer must not fire while
+        // pipelines are still compiling on the background thread.
+        crate::boot::span("resumed.mpv_deferred",_bt);
 
         self.window = Some(window);
         self.gpu = Some(gpu);
-        self.renderer = Some(renderer);
         self.mpv = None;
-
-        crate::boot::span("resumed.total_before_startup_files",_bt_all);
-        let start_files = std::mem::take(&mut self.startup_files);
-        let _bt=Instant::now();
-        if !start_files.is_empty() {
-            self.open_files_and_play(&start_files);
-            crate::boot::span("resumed.open_startup_files",_bt);
+        crate::boot::span("resumed.total_hidden_window_pumping",_bt_all);
+        // Startup files are opened in `on_renderer_ready` so the very
+        // first presented (and first visible) frame is already the
+        // Playing page for a file launch.
+        if self.renderer.is_some() {
+            // Synchronous fallback path (thread spawn failed).
+            self.on_renderer_ready_mounted();
         }
     }
 
@@ -979,7 +1124,19 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 }
             }
         }
-        let need_tick = self.anim.page == AppPage::Playing
+        // White-window fallback: if the first frame somehow never
+        // presents (fully occluded surface), show anyway shortly after
+        // the renderer mounts rather than staying invisible forever.
+        if !self.window_shown && self.renderer.is_some() {
+            if let Some(at) = self.renderer_ready_at {
+                if now.duration_since(at) >= Duration::from_millis(1500) {
+                    self.show_window_once("fallback_timeout");
+                }
+            }
+        }
+        let need_tick = self.renderer_loading
+            || !self.window_shown
+            || self.anim.page == AppPage::Playing
             || self.mpv_state == MpvState::Loading
             || self.library.pending_thumb_count() > 0
             || preview_pending
@@ -988,7 +1145,7 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 .as_ref()
                 .map(|r| r.font_backfill_pending())
                 .unwrap_or(false);
-        let tick_ms = if preview_pending { 100 } else { 250 };
+        let tick_ms = if preview_pending || !self.window_shown { 100 } else { 250 };
         let mut wake_at: Option<Instant> = None;
 
         if let Some(t0) = self.pending_ring_resize {
@@ -1017,6 +1174,11 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             let next_tick = self.last_fallback_tick + Duration::from_millis(tick_ms);
             if now >= next_tick {
                 self.last_fallback_tick = now;
+                if !self.window_shown && self.renderer.is_some() {
+                    // Hidden window: RedrawRequested may not arrive;
+                    // retry the direct first-frame present on the tick.
+                    self.render_redraw_frame();
+                }
                 if let Some(ref w) = self.window {
                     w.request_redraw();
                 }

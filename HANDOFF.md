@@ -1,3 +1,8 @@
+## 2026-12-23 | Muse | `ai/muse/boot-optimize` white-window A+B+C
+- **改动**：窗口 `with_visible(false)` 隐藏创建，显示前上 DWM 亚克力+圆角+主题；渲染器全部管线编译移后台线程（`LiquidRenderer::new_parts` 只吃 cloneable wgpu Device/Queue/targets），主线程泵消息；renderer 就绪后直接驱动首帧 present（隐藏窗收不到 RedrawRequested），真液态玻璃首帧 present 后才 show，1.5s 超时兜底防永不显示；FilesPicked 在 renderer 就绪前排队+show 后补焦点。
+- **验证**：cargo check/test --workspace 全绿，release 同一视频 3 跑：shown_first_present 2874/3099/2981ms、首视频帧 3606/3587/3486ms，采样 Responding 全 True、无白闪路径（show 在 present 之后）。
+- **遗留**：未合并 main、未 push；boot 日志并发写偶有行交错（诊断日志，非功能问题）。
+
 ## 2026-12-23 | Muse | `ai/muse/boot-optimize` step 1
 - **改动**：DX12 编译器探测——exe 同目录/cwd 有 dxcompiler.dll 时显式 DynamicDxc，否则 Dx12Compiler::Auto（静态 DXC/PATH/FXC 自动回退，WGPU_DX12_COMPILER 可覆盖）；sweep/acrylic×2 管线懒编译（首次触发时编，resize 只重建已存在管线的 bind group）；Candy/HDR 启动不预编 liquid_rust、首次切原生 SDR 时懒编；liquid_glass/ui_overlay 两份 eval_vector_icon 太阳/齿轮三角循环改预计算方向常量。未碰 PipelineCache、未写死显卡厂商。
 - **验证**：cargo check/test --workspace 全绿（含 DXC 探测单测），release 同一视频冷1热2：首帧 present 冷 3866 / 热 2779、2942ms，首视频帧 4900 / 3288、3565ms；Candy 首帧 1294ms、HDR(scRGB) 1327ms（liquid_rust 延后），Candy→原生 sweep 时懒编 liquid_rust 1641ms+sweep 48ms；本机无 dxcompiler.dll，日志确认 Auto/FXC 回退不崩。
