@@ -132,7 +132,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             );
             // Home base must read as DARK acrylic even in light scheme:
             // a deep blue-grey veil over DWM, never a pale white wash.
-            let bg_alpha = select(0.34, 0.24, is_light > 0.5);
+            let bg_alpha = select(0.20, 0.12, is_light > 0.5);
             return vec4<f32>(bg_tint * bg_alpha, bg_alpha);
         }
         return vec4<f32>(final_col, 1.0);

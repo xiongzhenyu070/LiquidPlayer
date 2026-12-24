@@ -73,7 +73,59 @@ pub fn apply_window_theme(window: &Window, is_dark: bool) {
             &val as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
+        apply_accent_acrylic(hwnd, is_dark);
     }
+}
+
+/// Real-time acrylic blur of whatever is *behind* the window (desktop,
+/// other apps) with a low-alpha tint. The Win11 system backdrop
+/// (`DWMSBT_TRANSIENTWINDOW`) paints a near-opaque white sheet in light
+/// scheme, so a dark window behind never shows through no matter how
+/// low the swapchain alpha is. The accent policy lets us pick the tint
+/// alpha ourselves: light = white at ~22%, dark = blue-black at ~38%,
+/// so behind-window colour genuinely透传 in both schemes.
+#[cfg(target_os = "windows")]
+unsafe fn apply_accent_acrylic(hwnd: windows::Win32::Foundation::HWND, is_dark: bool) {
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32, // ABGR
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attribute: u32,
+        data: *mut std::ffi::c_void,
+        size: usize,
+    }
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+    // ABGR: alpha in the top byte controls tint opacity.
+    let gradient_color: u32 = if is_dark {
+        0x6114_0E0A // A=0x61, B=0x14, G=0x0E, R=0x0A
+    } else {
+        0x38F4_F2EE // A=0x38, B=0xF4, G=0xF2, R=0xEE
+    };
+    let mut policy = AccentPolicy {
+        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        accent_flags: 0,
+        gradient_color,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attribute: WCA_ACCENT_POLICY,
+        data: &mut policy as *mut AccentPolicy as *mut std::ffi::c_void,
+        size: std::mem::size_of::<AccentPolicy>(),
+    };
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowCompositionAttribute(
+            hwnd: windows::Win32::Foundation::HWND,
+            data: *mut WindowCompositionAttribData,
+        ) -> i32;
+    }
+    let _ = SetWindowCompositionAttribute(hwnd, &mut data);
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -83,8 +135,8 @@ pub fn apply_window_theme(_window: &Window, _is_dark: bool) {}
 pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
-        DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWA_SYSTEMBACKDROP_TYPE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND,
+        DWMWCP_ROUND,
         DWMWA_WINDOW_CORNER_PREFERENCE,
     };
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
@@ -138,14 +190,10 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-        // Official Win11 DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) — reliable with DX12 DxgiFromVisual.
-        let backdrop = DWMSBT_TRANSIENTWINDOW.0 as u32;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop as *const u32 as *const std::ffi::c_void,
-            std::mem::size_of::<u32>() as u32,
-        );
+        // Backdrop is the accent acrylic set in `apply_window_theme`
+        // (low-alpha tint, real behind-window透传). Do NOT set
+        // DWMSBT_TRANSIENTWINDOW here: its light-scheme tint is a
+        // near-opaque white sheet that hides dark content behind.
 
         let pref = if rounded {
             DWMWCP_ROUND.0 as u32
