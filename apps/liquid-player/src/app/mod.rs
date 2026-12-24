@@ -746,11 +746,6 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
 
         crate::boot::span("resumed.window_create_hidden",_bt); let _bt=Instant::now();
-        // White-window B: DWM acrylic backdrop + rounded corners + theme
-        // go on while the window is still hidden, before any show.
-        crate::window_fx::apply_window_rounding(&window, 16.0);
-        crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
-        crate::boot::span("resumed.dwm_acrylic_rounding_hidden",_bt); let _bt=Instant::now();
         let gpu = match GpuContext::new(Arc::clone(&window), event_loop, self.config.hdr_output) {
             Ok(ctx) => ctx,
             Err(e) => {
@@ -761,6 +756,10 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
 
         crate::boot::span("resumed.gpu_context_total",_bt); let _bt=Instant::now();
+        // v1.0.0 order: DWM after GpuContext::new, still hidden.
+        crate::window_fx::apply_window_rounding(&window, 16.0);
+        crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
+        crate::boot::span("resumed.dwm_acrylic_rounding_hidden",_bt); let _bt=Instant::now();
         // White-window C: compile every pipeline on a background thread
         // from cloneable wgpu Device/Queue handles. `resumed` returns
         // immediately so the main thread keeps pumping messages (the

@@ -67,12 +67,13 @@ pub fn apply_window_theme(window: &Window, is_dark: bool) {
     let hwnd = HWND(win32.hwnd.get() as *mut std::ffi::c_void);
     let val: u32 = if is_dark { 1 } else { 0 };
     unsafe {
-        let _ = DwmSetWindowAttribute(
+        let hr = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &val as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
+        log::info!("dwm immersive_dark_mode is_dark={is_dark} hr={hr:?}");
     }
 }
 
@@ -136,16 +137,18 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
             cyTopHeight: -1,
             cyBottomHeight: -1,
         };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        let hr_extend = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        log::info!("dwm extend_frame hr={hr_extend:?}");
 
         // Official Win11 DWM Acrylic (`DWMSBT_TRANSIENTWINDOW`) — reliable with DX12 DxgiFromVisual.
         let backdrop = DWMSBT_TRANSIENTWINDOW.0 as u32;
-        let _ = DwmSetWindowAttribute(
+        let hr_backdrop = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             &backdrop as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
+        log::info!("dwm systembackdrop_type transient hr={hr_backdrop:?}");
 
         let pref = if rounded {
             DWMWCP_ROUND.0 as u32
