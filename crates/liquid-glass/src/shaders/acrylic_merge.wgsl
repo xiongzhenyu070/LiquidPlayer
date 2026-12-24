@@ -60,7 +60,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // On Home, empty-area glass is only card bevels over real DWM acrylic:
     // keep it subtle so the virtual field never paints a pale sheet over
     // dark desktop/content. Full strength only where real content is.
-    let home_empty = select(empty_strength, empty_strength * 0.25, is_home);
+    let home_empty = empty_strength;
     let glass_strength = mix(home_empty, 1.0, content_presence);
     let eff_a = clamp(g_lin.a * glass_strength, 0.0, 1.0);
     let out_rgb = glass_col_srgb * eff_a + s.rgb * (1.0 - eff_a);

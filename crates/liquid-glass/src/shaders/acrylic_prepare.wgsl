@@ -59,10 +59,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (is_candy) {
         // Candy flow: ice-blue / mint / sakura-violet, still at mid
         // luminance over a deep base so dark Home never washes pale.
-        let base = select(vec3<f32>(0.13, 0.15, 0.24), vec3<f32>(0.20, 0.24, 0.36), is_light);
-        let ice = vec3<f32>(0.30, 0.52, 0.72);
-        let sakura = vec3<f32>(0.58, 0.36, 0.62);
-        let mint = vec3<f32>(0.28, 0.60, 0.54);
+        let base = select(vec3<f32>(0.42, 0.38, 0.58), vec3<f32>(0.86, 0.84, 0.94), is_light);
+        let ice = vec3<f32>(0.55, 0.80, 0.98);
+        let sakura = vec3<f32>(0.96, 0.62, 0.88);
+        let mint = vec3<f32>(0.52, 0.94, 0.84);
         virtual_acrylic = base
             + (ice - base) * (orb_a * 0.30 + wave1 * 0.07 + sheen * 0.10)
             + (sakura - base) * (orb_b * 0.28 + wave2 * 0.06)
@@ -72,11 +72,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // Dark-adaptive: light field must not wash out dark content below.
         // Blue-white flow, but at mid luminance so bevels refract colour,
         // not white fog.
-        let base = vec3<f32>(0.16, 0.21, 0.30);
-        let sky = vec3<f32>(0.18, 0.34, 0.55);
-        let pearl = vec3<f32>(0.38, 0.48, 0.62);
-        let lilac = vec3<f32>(0.32, 0.27, 0.48);
-        let warm = vec3<f32>(0.48, 0.36, 0.30);
+        let base = vec3<f32>(0.85, 0.87, 0.91);
+        let sky = vec3<f32>(0.78, 0.86, 0.95);
+        let pearl = vec3<f32>(0.93, 0.93, 0.96);
+        let lilac = vec3<f32>(0.87, 0.83, 0.94);
+        let warm = vec3<f32>(0.94, 0.89, 0.87);
         virtual_acrylic = base
             + (sky - base) * (orb_a * 0.24 + wave1 * 0.06)
             + (lilac - base) * (orb_b * 0.22 + wave2 * 0.05)
