@@ -1,3 +1,13 @@
+﻿## 2026-12-24 | Muse | `ai/muse/boot-optimize` acrylic minimal revert + DWM timing A/B
+- **改动**：回退 `349b4b5` accent acrylic（删未公开 SetWindowCompositionAttribute，恢复官方 DWMWA_SYSTEMBACKDROP_TYPE+DWMSBT_TRANSIENTWINDOW，window_fx.rs 与 main 一致）；ambient bg_alpha 恢复 select(0.34,0.24) 并清过时注释；acrylic_merge Home 阈值恢复 smoothstep(0.18,0.68,s.a)；两处 show 路径（mod.rs show_window_once、render.rs first-present）在 set_visible(true) 后补调 apply_window_rounding/theme。
+- **验证**：cargo test --workspace 全绿，release 成功，覆盖安装 hash 一致。黑/白底窗实测（candy，浅/深）：Responding=True，t_first_glass 923/632ms、t_window_shown 959/667ms 不回退；但玩家区平均亮度黑白底差仅 0.3/0.4，仍近乎不透。main exe 同法差 5.5（均值 131.8→137.3）。A/B 改 with_visible(true) 可见后上 DWM：均值升至 110.7 但差仍 0.3，时序不是透色根因，A/B 改动已撤回。截图 shots/revert-{light,dark}-on-{black,white}.png、main-light-on-{black,white}.png、ab-visible-light-on-{black,white}.png。
+- **遗留**：官方亚克力在本机仍不实时透色（用户深色 Word 上白色问题未真正解决），需继续排查输出 alpha/合成链；未合并 main、未 push。
+## 2026-12-24 | Muse | `ai/muse/boot-optimize` accent acrylic (349b4b5, later reverted)
+- **改动**：以未公开 SetWindowCompositionAttribute accent acrylic 低 alpha tint（浅 22%/深 38%）替代 DWMSBT_TRANSIENTWINDOW，ambient alpha 降至 0.12/0.20；截图深色透上。
+- **遗留**：修过头，下一条已最小回退官方 API。
+## 2026-12-24 | Muse | `ai/muse/boot-optimize` restore v1.0.0 acrylic (b30e4fe)
+- **改动**：三份 shader 恢复 1.0.0 数值（浅色 tint/alpha、蓝白光场、merge 空区全强度），保留流光运动，糖果 palette 提亮；覆盖安装，浅/深截图正常。
+- **遗留**：用户实测深色 Word 上仍白色不透传，引出 349b4b5 与后续回退排查。
 ## 2026-12-24 | Muse | `ai/muse/boot-optimize` Gemini round 2: deferred fonts, pipeline tiers
 - **改动**：字体全量扫描默认 deferred（`LIQUID_FONT_FULL_SCAN=deferred|immediate|blocking|off`，默认 deferred）：DirectWrite 共享工厂解析系统 UI 家族到文件（注册表兜底、首帧 6 faces），全量枚举推迟到首视频帧后（主页无视频则 shown 8s idle）低优先级线程增量合并，定向失败不再同步全扫；管线分级 Tier-0 只编首屏（native SDR: ambient/card_glass/ui_overlay/liquid-rust，主页加 card；Candy/HDR 加 WGSL glass/blur 链），Tier-1（card/blur/backdrop/glass/acrylic/sweep）首帧后低优先级后台预热+按需 ensure；surface 零尺寸永不 configure（resize/reconfigure 守卫、编译期 resize 不丢）；error_scope 仅 renderer-init（`LIQUID_WGPU_ERROR_SCOPE=off` 可关 A/B），不进热路径。
 - **验证**：check/test(20)/release 全绿；同视频 deferred 热 t_first_glass 553-608ms/t_first_video 1419-1524ms（上一轮热 759-809/1685-1815），blocking 热字体全扫 17.1ms/t_first_glass 662ms，DirectWrite 解析 1.6-2.2ms/3 文件；Tier-1 预热后台 211-436ms、首视频前装好；主页 2765 帧/20s 满帧流光、两图 2s 差 471,726px、深色亚克力不淡白（shots/home-iter2-1.png）。Inno 覆盖安装 exe 11,560,448B、config hash 未变，安装版 t_first_glass 539-571ms（视频）/645ms（主页），截图 shots/home-iter2-installed.png。

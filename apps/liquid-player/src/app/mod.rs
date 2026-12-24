@@ -469,6 +469,13 @@ impl LiquidPlayerApp {
                 self.anim.color_scheme == ColorScheme::Dark,
             );
             w.set_visible(true);
+            // Re-assert DWM backdrop after show: Win11 may drop
+            // DWMSBT_TRANSIENTWINDOW applied while hidden (dead-white).
+            crate::window_fx::apply_window_rounding(w, 16.0);
+            crate::window_fx::apply_window_theme(
+                w,
+                self.anim.color_scheme == ColorScheme::Dark,
+            );
             w.focus_window();
             if self.pending_focus_on_show {
                 self.pending_focus_on_show = false;

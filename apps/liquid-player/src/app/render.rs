@@ -755,6 +755,12 @@ impl LiquidPlayerApp {
                         self.anim.color_scheme == ColorScheme::Dark,
                     );
                     win.set_visible(true);
+                    // Re-assert DWM backdrop after show (see mod.rs).
+                    crate::window_fx::apply_window_rounding(win, 16.0);
+                    crate::window_fx::apply_window_theme(
+                        win,
+                        self.anim.color_scheme == ColorScheme::Dark,
+                    );
                     win.focus_window();
                     if self.pending_focus_on_show {
                         self.pending_focus_on_show = false;

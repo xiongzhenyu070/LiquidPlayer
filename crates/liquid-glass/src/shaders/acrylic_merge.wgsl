@@ -46,7 +46,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let empty_strength = max(interior_strength, bevel_presence);
 
     // Home vs Playing thresholds: on Home the scene alpha is mostly
-    // the translucent ambient tint, so require much stronger content
+    // the translucent ambient tint, so use the main ramp for content
     // alpha before ramping to full refraction — otherwise faint
     // residual alpha (e.g. right after returning from playback) gets
     // amplified into a visible ghost. Playing (audio stage / chrome
@@ -54,7 +54,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let is_home = (u_bridge.w - floor(u_bridge.w * 0.5) * 2.0) > 0.5;
     let content_presence = select(
         smoothstep(0.10, 0.55, s.a),
-        smoothstep(0.38, 0.88, s.a),
+        smoothstep(0.18, 0.68, s.a),
         is_home
     );
     // On Home, empty-area glass is only card bevels over real DWM acrylic:
