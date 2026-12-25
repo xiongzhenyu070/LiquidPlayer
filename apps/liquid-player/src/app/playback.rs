@@ -56,10 +56,6 @@ impl LiquidPlayerApp {
         if let (Some(vol), Some(ref mpv)) = (restore_vol, &self.mpv) {
             mpv.set_volume(vol.clamp(0.0, 100.0));
         }
-        if false {
-            if false {
-            }
-        }
     }
 
 
@@ -158,7 +154,7 @@ impl LiquidPlayerApp {
         }
         if let Some(ref w) = self.window {
             w.set_title(&format!("{} — LiquidPlayer", item.title));
-            crate::window_fx::apply_window_rounding(w, 16.0);
+            let _ = crate::window_fx::apply_window_rounding(w, 16.0);
             w.request_redraw();
         }
     }
@@ -271,7 +267,7 @@ impl LiquidPlayerApp {
         } else {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
         }
-        crate::window_fx::apply_window_rounding(win, 16.0);
+        let _ = crate::window_fx::apply_window_rounding(win, 16.0);
         self.last_input_instant = Instant::now();
     }
 

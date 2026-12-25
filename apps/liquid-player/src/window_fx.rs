@@ -24,7 +24,16 @@ mod win32_frameless {
             WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
             // Suppress all legacy GDI non-client frame painting & caption redraws on focus/title changes.
             WM_NCPAINT => return LRESULT(0),
-            WM_NCACTIVATE => return LRESULT(1),
+            // Let DefWindowProc update DWM's foreground/activation state while lParam = -1
+            // suppresses classic GDI non-client titlebar repainting.
+            WM_NCACTIVATE => {
+                let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+                if orig != 0 {
+                    let proc_fn: WNDPROC = Some(std::mem::transmute(orig));
+                    return CallWindowProcW(proc_fn, hwnd, msg, wparam, LPARAM(-1));
+                }
+                return LRESULT(1);
+            }
             // Never let GDI paint an opaque white background behind our translucent DirectComposition swapchain.
             WM_ERASEBKGND => return LRESULT(1),
             _ => {}
@@ -81,7 +90,7 @@ pub fn apply_window_theme(window: &Window, is_dark: bool) {
 pub fn apply_window_theme(_window: &Window, _is_dark: bool) {}
 
 #[cfg(target_os = "windows")]
-pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
+pub fn apply_window_rounding(window: &Window, radius_logical: f32) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TRANSIENTWINDOW,
@@ -98,10 +107,10 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Ok(handle) = window.window_handle() else {
-        return;
+        return false;
     };
     let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return;
+        return false;
     };
     let hwnd = HWND(win32.hwnd.get() as *mut std::ffi::c_void);
     let rounded = !window.is_maximized() && window.fullscreen().is_none();
@@ -115,7 +124,7 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, 0);
 
         // 3. Strip all non-client titlebar/border style bits while preserving WS_THICKFRAME
-        //    for smooth edge resizing & Win11 Aero Snap.
+        //    for smooth edge resizing & Win11 Aero Snap (prevents Win11 DWM from drawing a ghost '×').
         let style = GetWindowLongW(hwnd, GWL_STYLE);
         let strip_bits = (WS_CAPTION.0 | WS_DLGFRAME.0 | WS_BORDER.0) as i32;
         if (style & strip_bits) != 0 {
@@ -148,7 +157,8 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
             &backdrop as *const u32 as *const std::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
-        log::info!("dwm systembackdrop_type transient hr={hr_backdrop:?}");
+        let backdrop_ok = hr_backdrop.is_ok();
+        log::info!("dwm systembackdrop_type transient hr={hr_backdrop:?} ok={backdrop_ok}");
 
         let pref = if rounded {
             DWMWCP_ROUND.0 as u32
@@ -163,7 +173,7 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         )
         .is_ok()
         {
-            return;
+            return backdrop_ok;
         }
 
         if rounded {
@@ -185,8 +195,11 @@ pub fn apply_window_rounding(window: &Window, radius_logical: f32) {
         } else {
             let _ = SetWindowRgn(hwnd, None, true);
         }
+        backdrop_ok
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn apply_window_rounding(_window: &Window, _radius_logical: f32) {}
+pub fn apply_window_rounding(_window: &Window, _radius_logical: f32) -> bool {
+    false
+}

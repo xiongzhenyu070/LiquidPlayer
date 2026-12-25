@@ -60,7 +60,7 @@ impl AppConfig {
 
     pub fn load_from(path: &Path) -> Self {
         match fs::read_to_string(path) {
-            Ok(txt) => serde_json::from_str(&txt).unwrap_or_default(),
+            Ok(txt) => serde_json::from_str(txt.trim_start_matches('\u{feff}')).unwrap_or_default(),
             Err(_) => Self::default(),
         }
     }
@@ -173,6 +173,12 @@ mod tests {
         assert!(!partial.audio_exclusive);
         assert!(!partial.hdr_compute_peak);
         assert!(!partial.hdr_output);
+
+        // UTF-8 BOM (e.g. written by Windows PowerShell 5.1 Set-Content -Encoding UTF8)
+        fs::write(&path, "\u{feff}{\"theme\":\"candy\",\"color_scheme\":\"light\"}").unwrap();
+        let bom_cfg = AppConfig::load_from(&path);
+        assert_eq!(bom_cfg.theme, "candy");
+        assert_eq!(bom_cfg.color_scheme, "light");
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir_all(&dir);

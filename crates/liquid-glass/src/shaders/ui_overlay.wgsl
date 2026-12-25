@@ -318,8 +318,15 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         is_candy
     );
 
+    // Detect the Top Navigation Bar capsule uniquely so subtle flowing light stays strictly on the navbar.
+    let is_top_navbar = in.rect.y < 40.0 * dpi
+        && in.rect.z > u_glob.screen_size.x * 0.65
+        && in.rect.w > 30.0 * dpi
+        && in.rect.w < 76.0 * dpi;
+    let nav_t = select(0.0, u_glob.time, is_top_navbar);
+
     // Dynamic prism & scene-colored specular: restrained so it never double-stacks over liquid-rust Pass 2
-    let edge_phase = 0.5 + 0.5 * sin(atan2(grad2.y, grad2.x) * 2.0 + u_glob.time * 0.4 + mouse_prox * 2.4);
+    let edge_phase = 0.5 + 0.5 * sin(atan2(grad2.y, grad2.x) * 2.0 + nav_t * 0.4 + mouse_prox * 2.4);
     let prism_spec = mix(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(1.0, 0.86, 0.98), edge_phase);
     let scene_tinted_spec = mix(prism_spec, clamp(bg_rgb * 0.55 + vec3<f32>(0.45), vec3<f32>(0.0), vec3<f32>(1.0)), bg_has_content * clamp(bg_chroma * 1.4, 0.0, 0.72));
     let bright_damp = 1.0 - smoothstep(0.55, 0.90, bg_luma) * 0.55;
@@ -352,6 +359,41 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     // Composite crisp hairline edge
     out_rgb = line_col * line_a + out_rgb * (1.0 - line_a);
     out_a = line_a + out_a * (1.0 - line_a);
+
+    // Whisper-soft flowing light field strictly inside the Top Navigation Bar capsule
+    if (is_top_navbar) {
+        let ft = u_glob.time * 0.70;
+        let c1_u = 0.5 + 0.42 * sin(ft * 0.72);
+        let c2_u = 0.5 + 0.40 * cos(ft * 0.53 + 1.5);
+        let d1 = (panel_u + (panel_v - 0.5) * 0.16) - c1_u;
+        let d2 = (panel_u - (panel_v - 0.5) * 0.14) - c2_u;
+        let orb1 = exp(-d1 * d1 * 10.5);
+        let orb2 = exp(-d2 * d2 * 12.0);
+        let wave = 0.5 + 0.5 * sin(panel_u * 4.5 - ft * 0.90 + panel_v * 1.2);
+
+        // Very pale blue-white for Native; whisper-soft ice-white & sakura-white for Candy
+        var col_a = vec3<f32>(0.78, 0.89, 1.0);
+        var col_b = vec3<f32>(0.97, 0.99, 1.0);
+        if (is_candy) {
+            if (is_light) {
+                col_a = vec3<f32>(0.86, 0.94, 1.0);
+                col_b = vec3<f32>(0.98, 0.92, 0.995);
+            } else {
+                col_a = vec3<f32>(0.76, 0.89, 1.0);
+                col_b = vec3<f32>(0.95, 0.86, 0.99);
+            }
+        } else if (is_light) {
+            col_a = vec3<f32>(0.85, 0.93, 1.0);
+            col_b = vec3<f32>(0.97, 0.99, 1.0);
+        }
+        let flow_mix = clamp(orb2 * 0.65 + wave * 0.35, 0.0, 1.0);
+        let field_col = mix(col_a, col_b, flow_mix);
+        // Restrained airy alpha (~0.03..0.11): clearly visible drifting light sheen without heavy tint
+        let raw_e = orb1 * 0.62 + orb2 * 0.50 + wave * 0.14;
+        let field_a = clamp(raw_e * select(0.105, 0.095, is_light), 0.0, 0.125);
+        out_rgb = field_col * field_a + out_rgb * (1.0 - field_a);
+        out_a = field_a + out_a * (1.0 - field_a);
+    }
 
     // Tactile liquid click ripple & optical burst when genuinely clicked/dragged (never triggered by resting glow)
     if (click_glow > 0.18) {

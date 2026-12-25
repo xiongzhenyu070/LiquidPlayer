@@ -553,12 +553,20 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let blur_amt_c = clamp(blur_mix * (0.14 + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.3) * 0.72) * (1.0 - rim_clarity), 0.04, 0.76);
         let sampled_c = sample_liquid_blur(uv_r, uv_g, uv_b, blur_amt_c, dpi, inv_scr);
         under_a = clamp(sampled_c.a, 0.0, 1.0);
-        // Soft ice-blue <-> sakura-lavender candy base so low-alpha Win11 Acrylic stays candy-tinted (never milky white)
-        let candy_base = select(
-            mix(vec3<f32>(0.16, 0.24, 0.38), vec3<f32>(0.30, 0.18, 0.36), panel_uv.x),
-            mix(vec3<f32>(0.76, 0.89, 1.0), vec3<f32>(0.96, 0.80, 0.98), panel_uv.x),
-            u_glob.light_mode > 0.5
-        );
+        // Flowing light is strictly restricted to the Top Navigation Bar capsule; all other panels stay calm & static.
+        let is_top_navbar = in.rect.y < 40.0 * dpi
+            && in.rect.z > u_glob.screen_size.x * 0.65
+            && in.rect.w > 30.0 * dpi
+            && in.rect.w < 76.0 * dpi;
+        let nav_time = select(0.0, u_glob.time, is_top_navbar);
+
+        // Soft ice-blue <-> sakura-lavender candy base (static everywhere except gentle shimmer on top navbar)
+        let candy_u = panel_uv.x;
+        let candy_dark_mid = mix(vec3<f32>(0.16, 0.24, 0.38), vec3<f32>(0.16, 0.32, 0.34), smoothstep(0.0, 0.55, candy_u));
+        let candy_dark = mix(candy_dark_mid, vec3<f32>(0.30, 0.18, 0.36), smoothstep(0.45, 1.0, candy_u));
+        let candy_light_mid = mix(vec3<f32>(0.76, 0.89, 1.0), vec3<f32>(0.78, 0.96, 0.93), smoothstep(0.0, 0.55, candy_u));
+        let candy_light = mix(candy_light_mid, vec3<f32>(0.96, 0.80, 0.98), smoothstep(0.45, 1.0, candy_u));
+        let candy_base = select(candy_dark, candy_light, u_glob.light_mode > 0.5);
         let straight_c = select(candy_base, clamp(sampled_c.rgb / max(under_a, 0.01), vec3<f32>(0.0), vec3<f32>(1.0)), under_a > 0.02);
         glass_rgb = mix(candy_base, straight_c, smoothstep(0.18, 0.72, under_a));
         // Protect dark video regions from amplifying compression chroma noise
@@ -595,8 +603,8 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let ice_blue = vec3<f32>(0.44, 0.84, 1.0);
         let mint_cyan = vec3<f32>(0.54, 0.94, 0.90);
         let sakura_violet = vec3<f32>(0.88, 0.62, 1.0);
-        let blue_mint_t = 0.5 + 0.5 * sin(panel_uv.x * 2.8 + grad2.y * 1.6 + u_glob.time * 0.30);
-        let accent_t = smoothstep(0.30, 0.95, 0.5 + 0.5 * cos(grad2.x * 2.4 - panel_uv.x * 2.6 + u_glob.time * 0.25 + mouse_prox * 1.6)) * 0.55;
+        let blue_mint_t = 0.5 + 0.5 * sin(panel_uv.x * 2.8 + grad2.y * 1.6 + nav_time * 0.65);
+        let accent_t = smoothstep(0.30, 0.95, 0.5 + 0.5 * cos(grad2.x * 2.4 - panel_uv.x * 2.6 + nav_time * 0.52 + mouse_prox * 1.6)) * 0.55;
         let irid_rim = mix(mix(ice_blue, mint_cyan, blue_mint_t), sakura_violet, accent_t);
 
         let candy_rim_energy =
@@ -604,6 +612,32 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             + inner_caustic_c * (0.35 + dir_spec_c * 0.65)
             + mouse_sheen * fresnel_rim_c;
         spec_energy = clamp(candy_rim_energy, 0.0, 0.85);
+        if (is_top_navbar) {
+            let ft = u_glob.time * 0.70;
+            let c1_u = 0.5 + 0.42 * sin(ft * 0.72);
+            let c2_u = 0.5 + 0.40 * cos(ft * 0.53 + 1.5);
+            let d1 = (panel_uv.x + (panel_uv.y - 0.5) * 0.16) - c1_u;
+            let d2 = (panel_uv.x - (panel_uv.y - 0.5) * 0.14) - c2_u;
+            let orb1 = exp(-d1 * d1 * 10.5);
+            let orb2 = exp(-d2 * d2 * 12.0);
+            let wave = 0.5 + 0.5 * sin(panel_uv.x * 4.5 - ft * 0.90 + panel_uv.y * 1.2);
+            let raw_nav = orb1 * 0.65 + orb2 * 0.52 + wave * 0.14;
+            if (u_glob.light_mode > 0.5) {
+                // Whisper-soft pale ice-blue <-> pure pearl mist over light Candy navbar
+                let nav_ice = vec3<f32>(0.76, 0.90, 1.0);
+                let nav_pearl = vec3<f32>(0.99, 0.96, 1.0);
+                let nav_sheen = mix(nav_ice, nav_pearl, clamp(orb2 * 0.68 + wave * 0.32, 0.0, 1.0));
+                let nav_a = clamp(raw_nav * 0.18, 0.0, 0.20);
+                glass_rgb = mix(glass_rgb, nav_sheen, nav_a);
+            } else {
+                let nav_ice = vec3<f32>(0.44, 0.58, 0.76);
+                let nav_blush = vec3<f32>(0.58, 0.46, 0.68);
+                let nav_sheen = mix(nav_ice, nav_blush, clamp(orb2 * 0.65 + wave * 0.35, 0.0, 1.0));
+                let nav_a = clamp(raw_nav * 0.16, 0.0, 0.18);
+                glass_rgb = mix(glass_rgb, nav_sheen, nav_a);
+            }
+            spec_energy = clamp(spec_energy + raw_nav * 0.09, 0.0, 0.90);
+        }
         glass_rgb += vec3<f32>(0.90, 0.95, 1.0) * candy_rim_energy;
         glass_rgb += irid_rim * (fresnel_rim_c * (0.26 + dir_spec_c * 0.24 + mouse_prox * 0.14 + hover * 0.10) + inner_caustic_c * 0.38);
         // Soft highlight roll-off to prevent glare/clipping

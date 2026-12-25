@@ -1,7 +1,7 @@
 @group(0) @binding(0) var m_scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var m_content_srgb: texture_2d<f32>;
 @group(0) @binding(2) var m_glass_srgb: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time, w = is_home + 2*is_candy
+@group(0) @binding(3) var<uniform> u_bridge: vec4<f32>; // x = is_light, y = glass_opacity (0..1), z = time, w = is_home
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -41,8 +41,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Measure how much the lens optically deviated from the underlying virtual acrylic
     // (high at refracted bevels, chromatic dispersion, speculars & dark inner crease; ~0 in flat center)
     let optical_delta = clamp(length(glass_col_lin - c_lin.rgb) * 3.2, 0.0, 1.0);
-    let interior_strength = pow(glass_op, 1.45) * 0.52;
-    let bevel_presence = smoothstep(0.05, 0.42, optical_delta) * 0.78;
+    let lens_presence = smoothstep(0.006, 0.05, optical_delta);
+    let interior_strength = pow(glass_op, 1.45) * 0.42 * lens_presence;
+    let bevel_presence = smoothstep(0.04, 0.38, optical_delta) * 0.76;
     let empty_strength = max(interior_strength, bevel_presence);
 
     // Home vs Playing thresholds: on Home the scene alpha is mostly
@@ -51,7 +52,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // residual alpha (e.g. right after returning from playback) gets
     // amplified into a visible ghost. Playing (audio stage / chrome
     // over content) keeps the sensitive ramp.
-    let is_home = (u_bridge.w - floor(u_bridge.w * 0.5) * 2.0) > 0.5;
+    let is_home = u_bridge.w > 0.5;
     let content_presence = select(
         smoothstep(0.10, 0.55, s.a),
         smoothstep(0.18, 0.68, s.a),

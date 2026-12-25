@@ -496,6 +496,46 @@ impl GpuContext {
         })
     }
 
+    /// Present a single zero-pipeline transparent clear frame immediately after
+    /// creating the swapchain so DirectComposition reveals native DWM Acrylic
+    /// right away (no white flash) while Tier-0 pipelines compile off-thread.
+    pub fn present_initial_transparent_frame(&mut self) {
+        if !should_configure_surface(self.config.width, self.config.height) {
+            return;
+        }
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            _ => return,
+        };
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("initial_transparent_clear"),
+            });
+        {
+            let _rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("initial_transparent_clear_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.queue.present(frame);
+    }
+
     /// Reconfigure the surface at its current size (Outdated/Lost
     /// recovery). Zero-size configures are a wgpu validation error and
     /// are always skipped; returns whether configure actually ran.

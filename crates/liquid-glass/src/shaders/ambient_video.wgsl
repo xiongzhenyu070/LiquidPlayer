@@ -87,51 +87,51 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px = in.uv * u_amb.screen_size;
     let dither = (hash12(px) - 0.5) / 255.0;
 
-    // Mode 0: Home / CoverFlow flowing ambient aurora background
+    // Mode 0: Home / CoverFlow static neutral backdrop (flowing light is strictly in the top navbar)
     if (u_amb.mode < 0.5) {
         let aspect = u_amb.screen_size.x / max(u_amb.screen_size.y, 1.0);
         let p = vec2<f32>((in.uv.x - 0.5) * aspect, in.uv.y - 0.5);
-        let t = u_amb.time * 0.50;
 
         let is_light = step(0.5, u_amb.extra.x);
         let base_dark = mix(vec3<f32>(0.035, 0.041, 0.062), vec3<f32>(0.905, 0.925, 0.960), is_light);
         let is_candy = u_amb.extra.z > 0.5;
-        let pal1 = select(vec3<f32>(0.36, 0.58, 0.92), vec3<f32>(0.40, 0.72, 0.98), is_candy);
-        let pal2 = select(vec3<f32>(0.62, 0.76, 0.96), vec3<f32>(0.94, 0.58, 0.88), is_candy);
-        let pal3 = select(vec3<f32>(0.48, 0.68, 0.90), vec3<f32>(0.52, 0.92, 0.84), is_candy);
-        let c1 = mix(u_amb.primary_color.rgb, pal1, 0.62);
-        let c2 = mix(u_amb.secondary_color.rgb, pal2, 0.62);
-        let c3 = mix(mix(c1, c2, 0.5) * vec3<f32>(0.85, 1.05, 1.15), pal3, 0.55);
+        let pal1 = select(vec3<f32>(0.82, 0.89, 0.97), vec3<f32>(0.80, 0.89, 0.98), is_candy);
+        let pal2 = select(vec3<f32>(0.88, 0.92, 0.97), vec3<f32>(0.94, 0.84, 0.95), is_candy);
+        let pal3 = select(vec3<f32>(0.85, 0.91, 0.96), vec3<f32>(0.82, 0.94, 0.92), is_candy);
+        let c1 = mix(u_amb.primary_color.rgb, pal1, 0.25);
+        let c2 = mix(u_amb.secondary_color.rgb, pal2, 0.25);
+        let c3 = mix(mix(c1, c2, 0.5) * vec3<f32>(0.92, 1.02, 1.08), pal3, 0.25);
 
-        let orb1 = vec2<f32>(sin(t * 0.8) * 0.34, cos(t * 0.65) * 0.22 - 0.06);
-        let orb2 = vec2<f32>(cos(t * 0.55 + 1.4) * -0.38, sin(t * 0.72 + 0.8) * 0.24 + 0.08);
-        let orb3 = vec2<f32>(sin(t * 0.45 + 2.7) * 0.15, cos(t * 0.50 + 2.1) * -0.26);
+        let orb1 = vec2<f32>(-0.34, -0.18);
+        let orb2 = vec2<f32>(0.36, 0.20);
+        let orb3 = vec2<f32>(0.02, -0.26);
 
-        let g1 = exp(-dot(p - orb1, p - orb1) * 2.35);
-        let g2 = exp(-dot(p - orb2, p - orb2) * 2.15);
-        let g3 = exp(-dot(p - orb3, p - orb3) * 3.10);
+        let g1 = exp(-dot(p - orb1, p - orb1) * 2.4);
+        let g2 = exp(-dot(p - orb2, p - orb2) * 2.2);
+        let g3 = exp(-dot(p - orb3, p - orb3) * 3.0);
 
         let intensity = clamp(u_amb.primary_color.w, 0.18, 0.65);
         var col = base_dark
-            + c1 * (g1 * 0.42 * intensity)
-            + c2 * (g2 * 0.36 * intensity)
-            + c3 * (g3 * 0.24 * intensity);
+            + c1 * (g1 * 0.30 * intensity)
+            + c2 * (g2 * 0.26 * intensity)
+            + c3 * (g3 * 0.18 * intensity);
         if (is_light > 0.5) {
             col = base_dark
-                + (c1 - vec3<f32>(0.55)) * (g1 * 0.28 * intensity)
-                + (c2 - vec3<f32>(0.55)) * (g2 * 0.24 * intensity)
-                + (c3 - vec3<f32>(0.55)) * (g3 * 0.18 * intensity);
+                + (c1 - vec3<f32>(0.55)) * (g1 * 0.20 * intensity)
+                + (c2 - vec3<f32>(0.55)) * (g2 * 0.16 * intensity)
+                + (c3 - vec3<f32>(0.55)) * (g3 * 0.12 * intensity);
         }
 
         let final_col = clamp(col + dither, vec3<f32>(0.0), vec3<f32>(1.0));
         if (u_amb.extra.y > 0.5) {
+            // Ultra-clean static veil so official Win11 DWM Acrylic shines through cleanly.
             let bg_tint = select(
-                mix(vec3<f32>(0.07, 0.08, 0.11), final_col, 0.22),
-                mix(vec3<f32>(0.97, 0.98, 1.0), final_col, 0.16),
+                mix(vec3<f32>(0.06, 0.07, 0.095), final_col, 0.12),
+                mix(vec3<f32>(0.96, 0.975, 0.995), final_col, 0.08),
                 is_light > 0.5
             );
-            let bg_alpha = select(0.34, 0.24, is_light > 0.5);
-            return vec4<f32>(bg_tint * bg_alpha, bg_alpha);
+            let bg_alpha = select(0.18, 0.08, is_light > 0.5);
+            return vec4<f32>(clamp(bg_tint * bg_alpha + dither * bg_alpha, vec3<f32>(0.0), vec3<f32>(1.0)), bg_alpha);
         }
         return vec4<f32>(final_col, 1.0);
     }

@@ -141,7 +141,7 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let dir_spec = pow(max(dot(grad2, live_light), 0.0), 3.4);
     let opp_caustic = pow(max(dot(grad2, -live_light), 0.0), 3.6) * 0.52;
     let edge_angle = atan2(grad2.y, grad2.x);
-    let prism_wave = 0.5 + 0.5 * sin(edge_angle * 2.0 + u_glob.time * 0.35 + mouse_prox * 2.8);
+    let prism_wave = 0.5 + 0.5 * sin(edge_angle * 2.0 + mouse_prox * 2.8);
 
     let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
 

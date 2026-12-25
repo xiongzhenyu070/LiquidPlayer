@@ -1,5 +1,5 @@
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> u_bridge: vec4<f32>; // x = is_light (1.0 light, 0.0 dark), y = glass_opacity, z = time, w = is_home + 2*is_candy
+@group(0) @binding(1) var<uniform> u_bridge: vec4<f32>; // x = is_light (1.0 light, 0.0 dark), y = glass_opacity, z = time, w = is_home
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -20,11 +20,11 @@ fn hash12(p: vec2<f32>) -> f32 {
     return fract((p3.x + p3.y) * d);
 }
 
-// Builds a rich, micro-textured virtual Acrylic optical light field behind transparent areas
-// so `liquid-rust` has real luminance/chroma structure to bend, magnify, and disperse at bevels
-// even when Home sits over empty Win11 Acrylic (which DWM composites after our swapchain).
-// Outputs `alpha = 0.0` so this field is NEVER drawn directly onto the background — only where
-// Liquid Glass lenses refract it!
+// Builds a faint, airy virtual Acrylic optical light field behind transparent areas
+// so `liquid-rust` has subtle luminance/chroma structure to bend at bevels while keeping
+// non-panel background pixels completely untouched after `acrylic_merge`.
+// Time-driven flow is strictly restricted to the top navigation bar zone (`nav_mask`).
+// Outputs `alpha = 1.0` into offscreen `content_tex` so `liquid-rust` never alters empty pixels!
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(scene_tex, 0));
@@ -32,69 +32,49 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let s = textureLoad(scene_tex, px, 0);
     let uv = in.pos.xy / max(dims, vec2<f32>(1.0));
     let is_light = u_bridge.x > 0.5;
-    let is_candy = u_bridge.w >= 1.5;
-    // Home flow: full-rate redraws drive this clock; keep motion
-    // clearly visible but slow enough to read as flowing light,
-    // not flicker. Amplitudes stay restrained (dark base stays dark;
-    // this field is only seen through card-glass refraction).
-    let t = u_bridge.z * 0.45;
+    // Feeds `liquid-rust` in LiquidNative SDR mode only; motion restricted to top navbar zone.
+    let nav_mask = 1.0 - smoothstep(0.08, 0.14, uv.y);
+    let t = (u_bridge.z * 0.72) * nav_mask;
+    let flow_gain = 0.35 + 0.65 * nav_mask;
 
-    // Smooth optical caustic waves + ambient light swells aligned with Acrylic brightness
-    let wave1 = sin(uv.x * 11.0 + uv.y * 5.0 + t) * 0.5 + 0.5;
-    let wave2 = cos(uv.x * 7.0 - uv.y * 13.0 - t * 0.8) * 0.5 + 0.5;
-    let micro_band = sin((uv.x * 38.0 + uv.y * 22.0) + wave1 * 1.4 - t * 0.6) * 0.5 + 0.5;
-    let grain = (hash12(in.pos.xy * 0.5) - 0.5) * 0.018;
-    // Diagonal sheen band travelling across the field.
-    let sheen = exp(-pow((uv.x * 0.72 + uv.y * 0.42) - (0.5 + 0.38 * sin(t * 0.55)), 2.0) * 9.0);
+    // Gentle optical caustic waves + subtle pearl sheen drifting along the top navbar
+    let wave1 = sin(uv.x * 10.0 + uv.y * 5.0 + t) * 0.5 + 0.5;
+    let wave2 = cos(uv.x * 7.0 - uv.y * 12.0 - t * 0.85) * 0.5 + 0.5;
+    let micro_band = sin((uv.x * 34.0 + uv.y * 20.0) + wave1 * 1.4 - t * 0.8) * 0.5 + 0.5;
+    let grain = (hash12(in.pos.xy * 0.5) - 0.5) * 0.012;
+    let sheen = exp(-pow((uv.x * 0.88 + uv.y * 0.16) - (0.5 + 0.42 * sin(t * 0.65)), 2.0) * 14.0) * nav_mask;
 
-    // Orbs drift on slow Lissajous paths instead of sitting still.
-    let pa = vec2<f32>(0.24 + 0.13 * sin(t * 0.62), 0.18 + 0.10 * cos(t * 0.47));
-    let pb = vec2<f32>(0.76 + 0.12 * cos(t * 0.53 + 1.7), 0.24 + 0.11 * sin(t * 0.71 + 0.6));
-    let pc = vec2<f32>(0.50 + 0.16 * sin(t * 0.41 + 3.1), 0.76 + 0.09 * cos(t * 0.58 + 2.0));
-    let orb_a = exp(-dot(uv - pa, uv - pa) * 4.2);
-    let orb_b = exp(-dot(uv - pb, uv - pb) * 3.8);
-    let orb_c = exp(-dot(uv - pc, uv - pc) * 3.4);
+    let pa = vec2<f32>(0.30 + 0.22 * sin(t * 0.68), 0.10 + 0.08 * cos(t * 0.52));
+    let pb = vec2<f32>(0.70 + 0.22 * cos(t * 0.59 + 1.7), 0.14 + 0.08 * sin(t * 0.74 + 0.6));
+    let pc = vec2<f32>(0.50 + 0.20 * sin(t * 0.46 + 3.1), 0.66);
+    let orb_a = exp(-dot(uv - pa, uv - pa) * 4.4);
+    let orb_b = exp(-dot(uv - pb, uv - pb) * 4.0);
+    let orb_c = exp(-dot(uv - pc, uv - pc) * 3.8);
 
     var virtual_acrylic: vec3<f32>;
-    if (is_candy) {
-        // Candy flow: ice-blue / mint / sakura-violet, still at mid
-        // luminance over a deep base so dark Home never washes pale.
-        let base = select(vec3<f32>(0.42, 0.38, 0.58), vec3<f32>(0.86, 0.84, 0.94), is_light);
-        let ice = vec3<f32>(0.55, 0.80, 0.98);
-        let sakura = vec3<f32>(0.96, 0.62, 0.88);
-        let mint = vec3<f32>(0.52, 0.94, 0.84);
+    if (is_light) {
+        // Very faint pale blue-white mist & pure pearl highlight.
+        let base = vec3<f32>(0.91, 0.93, 0.96);
+        let ice_white = vec3<f32>(0.83, 0.91, 0.99);
+        let mist_blue = vec3<f32>(0.86, 0.93, 0.98);
+        let pure_pearl = vec3<f32>(0.98, 0.99, 1.0);
         virtual_acrylic = base
-            + (ice - base) * (orb_a * 0.30 + wave1 * 0.07 + sheen * 0.10)
-            + (sakura - base) * (orb_b * 0.28 + wave2 * 0.06)
-            + (mint - base) * (orb_c * 0.22 + micro_band * 0.07)
-            + vec3<f32>(grain);
-    } else if (is_light) {
-        // Dark-adaptive: light field must not wash out dark content below.
-        // Blue-white flow, but at mid luminance so bevels refract colour,
-        // not white fog.
-        let base = vec3<f32>(0.85, 0.87, 0.91);
-        let sky = vec3<f32>(0.78, 0.86, 0.95);
-        let pearl = vec3<f32>(0.93, 0.93, 0.96);
-        let lilac = vec3<f32>(0.87, 0.83, 0.94);
-        let warm = vec3<f32>(0.94, 0.89, 0.87);
-        virtual_acrylic = base
-            + (sky - base) * (orb_a * 0.24 + wave1 * 0.06)
-            + (lilac - base) * (orb_b * 0.22 + wave2 * 0.05)
-            + (warm - base) * (orb_c * 0.16)
-            + (pearl - base) * (micro_band * 0.08 + sheen * 0.12)
+            + (ice_white - base) * ((orb_a * 0.26 + wave1 * 0.06) * flow_gain)
+            + (mist_blue - base) * ((orb_b * 0.22 + wave2 * 0.05) * flow_gain)
+            + (pure_pearl - base) * ((orb_c * 0.14 + micro_band * 0.08) * flow_gain + sheen * 0.24)
             + vec3<f32>(grain);
     } else {
-        let base = vec3<f32>(0.12, 0.135, 0.165);
-        let cobalt = vec3<f32>(0.16, 0.24, 0.36);
-        let violet = vec3<f32>(0.23, 0.18, 0.33);
-        let cyan = vec3<f32>(0.14, 0.26, 0.32);
+        let base = vec3<f32>(0.11, 0.13, 0.165);
+        let pale_ice = vec3<f32>(0.19, 0.26, 0.36);
+        let silver_mist = vec3<f32>(0.22, 0.27, 0.35);
+        let soft_cyan = vec3<f32>(0.16, 0.24, 0.32);
         virtual_acrylic = base
-            + (cobalt - base) * (orb_a * 0.28 + wave1 * 0.08)
-            + (violet - base) * (orb_b * 0.25 + wave2 * 0.07)
-            + (cyan - base) * (orb_c * 0.18 + micro_band * 0.06 + sheen * 0.10)
+            + (pale_ice - base) * ((orb_a * 0.26 + wave1 * 0.06) * flow_gain)
+            + (silver_mist - base) * ((orb_b * 0.22 + wave2 * 0.05) * flow_gain)
+            + (soft_cyan - base) * ((orb_c * 0.16 + micro_band * 0.06) * flow_gain + sheen * 0.24)
             + vec3<f32>(grain * 0.6);
     }
 
     let flat_rgb = clamp(s.rgb + clamp(virtual_acrylic, vec3<f32>(0.0), vec3<f32>(1.0)) * (1.0 - s.a), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(flat_rgb, 0.0);
+    return vec4<f32>(flat_rgb, 1.0);
 }

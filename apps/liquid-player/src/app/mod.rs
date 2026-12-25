@@ -431,10 +431,15 @@ impl LiquidPlayerApp {
                 self.anim.select_carousel(idx, self.library.items.len());
             }
         }
-        if self.pending_focus_on_show && start_files.is_empty() {
+        if self.pending_focus_on_show {
             if let Some(ref w) = self.window {
-                if self.anim.page == AppPage::Home {
+                if start_files.is_empty() && self.anim.page == AppPage::Home {
                     w.set_title("LiquidPlayer");
+                }
+                if self.window_shown {
+                    self.pending_focus_on_show = false;
+                    w.set_minimized(false);
+                    w.focus_window();
                 }
             }
         }
@@ -658,8 +663,17 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                     drop(self.renderer.take());
                     drop(self.gpu.take());
                     let window = self.window.clone().expect("window exists on renderer failure");
-                    match GpuContext::new(window, _event_loop, self.config.hdr_output) {
-                        Ok(gpu) => {
+                    match GpuContext::new(window.clone(), _event_loop, self.config.hdr_output) {
+                        Ok(mut gpu) => {
+                            let is_dark = self.anim.color_scheme == ColorScheme::Dark;
+                            crate::window_fx::apply_window_theme(&window, is_dark);
+                            let backdrop_ok = crate::window_fx::apply_window_rounding(&window, 16.0);
+                            if !backdrop_ok {
+                                log::info!("DWM system backdrop unavailable (Win10 fallback); using opaque aurora background");
+                                gpu.transparent_active = false;
+                            } else if gpu.transparent_active {
+                                gpu.present_initial_transparent_frame();
+                            }
                             self.spawn_renderer(&gpu);
                             self.gpu = Some(gpu);
                         }
@@ -718,12 +732,6 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         crate::boot::span("resumed.icon_decode",_bt); let _bt=Instant::now();
         let mut attrs = Window::default_attributes()
             .with_title("LiquidPlayer")
-            // White-window A: create hidden. The window is only shown
-            // after DWM acrylic/rounding are applied AND the first true
-            // liquid-glass frame has presented, so there is no white
-            // flash and no visible-but-unresponsive window while the
-            // pipelines compile.
-            .with_visible(false)
             .with_decorations(false)
             .with_transparent(true)
             .with_inner_size(LogicalSize::new(1180.0, 720.0))
@@ -732,8 +740,14 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
 
         #[cfg(target_os = "windows")]
         {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            attrs = attrs.with_taskbar_icon(icon);
+            use winit::platform::windows::{
+                BackdropType, CornerPreference, WindowAttributesExtWindows,
+            };
+            attrs = attrs
+                .with_taskbar_icon(icon)
+                .with_no_redirection_bitmap(true)
+                .with_system_backdrop(BackdropType::TransientWindow)
+                .with_corner_preference(CornerPreference::Round);
         }
 
         let window = match event_loop.create_window(attrs) {
@@ -745,8 +759,13 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
         };
 
-        crate::boot::span("resumed.window_create_hidden",_bt); let _bt=Instant::now();
-        let gpu = match GpuContext::new(Arc::clone(&window), event_loop, self.config.hdr_output) {
+        let is_dark = self.anim.color_scheme == ColorScheme::Dark;
+        // Apply immersive dark mode BEFORE backdrop/rounding so Win11 never flashes a light sheet.
+        crate::window_fx::apply_window_theme(&window, is_dark);
+        let _ = crate::window_fx::apply_window_rounding(&window, 16.0);
+
+        crate::boot::span("resumed.window_create",_bt); let _bt=Instant::now();
+        let mut gpu = match GpuContext::new(Arc::clone(&window), event_loop, self.config.hdr_output) {
             Ok(ctx) => ctx,
             Err(e) => {
                 log::error!("GPU initialization failed: {e}");
@@ -756,10 +775,20 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
         };
 
         crate::boot::span("resumed.gpu_context_total",_bt); let _bt=Instant::now();
-        // v1.0.0 order: DWM after GpuContext::new, still hidden.
-        crate::window_fx::apply_window_rounding(&window, 16.0);
-        crate::window_fx::apply_window_theme(&window, self.anim.color_scheme == ColorScheme::Dark);
-        crate::boot::span("resumed.dwm_acrylic_rounding_hidden",_bt); let _bt=Instant::now();
+        // Re-assert official DWM attributes after DirectComposition swapchain creation
+        // on the visible window (matching v1.0.0 behaviour so Win11 Acrylic stays live).
+        crate::window_fx::apply_window_theme(&window, is_dark);
+        let backdrop_ok = crate::window_fx::apply_window_rounding(&window, 16.0);
+        if !backdrop_ok {
+            log::info!("DWM system backdrop unavailable (Win10 fallback); using opaque aurora background");
+            gpu.transparent_active = false;
+        } else if gpu.transparent_active {
+            gpu.present_initial_transparent_frame();
+        }
+        self.window_shown = true;
+        crate::boot::mark("window.shown_initial_acrylic");
+        crate::boot::mark_once("t_window_shown");
+        crate::boot::span("resumed.dwm_acrylic_rounding",_bt); let _bt=Instant::now();
         // White-window C: compile every pipeline on a background thread
         // from cloneable wgpu Device/Queue handles. `resumed` returns
         // immediately so the main thread keeps pumping messages (the

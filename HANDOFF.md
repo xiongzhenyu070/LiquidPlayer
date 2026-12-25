@@ -1,4 +1,13 @@
-﻿## 2026-12-24 | Muse | `ai/muse/boot-optimize` acrylic minimal revert + DWM timing A/B
+﻿# LiquidPlayer 多 AI 交接日志 (`HANDOFF.md`)
+
+> 按时间倒序追加，最新记录放最上面。每条控制在 3–5 行内。
+
+## 2026-12-25 | Antigravity | `ai/antigravity/acrylic-flow-boot`
+- **改动**：① 根治官方 Win11 `DWMSBT_TRANSIENTWINDOW` 亚克力被挡死问题：`winit` 启用 `.with_no_redirection_bitmap(true)`（`WS_EX_NOREDIRECTIONBITMAP`，去 GDI 重定向位图）+ 恢复可见建窗（去 `.with_visible(false)`）+ 零管线首帧透明清屏 `present_initial_transparent_frame` + `WM_NCACTIVATE` 转发 `LPARAM(-1)` + Win10 无 `DWMWA_SYSTEMBACKDROP_TYPE` 时自动回退不透明极光底；② `acrylic_prepare.wgsl` 输出 `alpha=1.0` + `acrylic_merge.wgsl` 增加 `lens_presence` 门控避免空区白雾，清理糖果死分支与 `bridge.w`；③ 按用户审美把流光严格收束到顶部导航栏胶囊（原生极淡蓝白、糖果极淡冰白/粉白），主页背景/卡片/其他控件全部静态通透；④ 清理三份 `boot.rs`（仅显式设置 `LIQUID_BOOT_LOG` 才写盘且加锁防交错）、`config.rs` 去 UTF-8 BOM + 单测、删 `playback.rs` `if false` 残渣。
+- **验证**：`cargo check/test/release` 全绿（0 warning，20/20 tests）；`DynamicDxc` 无回退；TopMost 聚焦实测四模式真实亚克力透光差（黑→青→白）：`native/light` +76/+78、`native/dark` +42/+45、`candy/light` +84/+84、`candy/dark` +74/+75；1.2s 流光像素差全部仅出现在顶部导航栏（`bg_margin_diff=0`）；右上角无系统 `×` 叠影；Inno 打包 `dist/LiquidPlayer-Setup-1.0.0.exe`。
+- **下一步**：待用户实机确认后合入 `main` 并 `git push`；未触碰 `main`。
+
+## 2026-12-24 | Muse | `ai/muse/boot-optimize` acrylic minimal revert + DWM timing A/B
 - **改动**：回退 `349b4b5` accent acrylic（删未公开 SetWindowCompositionAttribute，恢复官方 DWMWA_SYSTEMBACKDROP_TYPE+DWMSBT_TRANSIENTWINDOW，window_fx.rs 与 main 一致）；ambient bg_alpha 恢复 select(0.34,0.24) 并清过时注释；acrylic_merge Home 阈值恢复 smoothstep(0.18,0.68,s.a)；两处 show 路径（mod.rs show_window_once、render.rs first-present）在 set_visible(true) 后补调 apply_window_rounding/theme。
 - **验证**：cargo test --workspace 全绿，release 成功，覆盖安装 hash 一致。黑/白底窗实测（candy，浅/深）：Responding=True，t_first_glass 923/632ms、t_window_shown 959/667ms 不回退；但玩家区平均亮度黑白底差仅 0.3/0.4，仍近乎不透。main exe 同法差 5.5（均值 131.8→137.3）。A/B 改 with_visible(true) 可见后上 DWM：均值升至 110.7 但差仍 0.3，时序不是透色根因，A/B 改动已撤回。截图 shots/revert-{light,dark}-on-{black,white}.png、main-light-on-{black,white}.png、ab-visible-light-on-{black,white}.png。
 - **遗留**：官方亚克力在本机仍不实时透色（用户深色 Word 上白色问题未真正解决），需继续排查输出 alpha/合成链；未合并 main、未 push。
@@ -55,10 +64,6 @@
 ## 2026-12-23 Muse ai/muse/boot-timing
 - 启动链全段 Instant 计时埋点（boot.rs x3，LIQUID_BOOT_LOG），release 实测冷15.3s/热3.0s到首帧请求；头号管线编译无缓存，冷字体扫描4.2s，mpv冷3.3s热0.17s。报告在 Muse workspace proactivity/liquid-boot-timing-20261223。
 - 验证：release 编译通过，视频拉起播放 zero-copy 首帧确认。未合并 main。
-
-# LiquidPlayer 多 AI 交接日志 (`HANDOFF.md`)
-
-> 按时间倒序追加，最新记录放最上面。每条控制在 3–5 行内。
 
 ## 2026-12-19 | Antigravity | `ai/antigravity/v0.2-polish` (merged into `main`)
 - **改动**：① 修复二级菜单 `fs_downsample`/`fs_backdrop_blur` 黑板问题（保留预乘 Alpha + 13 点双环高斯模糊，极淡 scrim）；② 恢复并精修糖果主题（冰蓝/薄荷青/樱粉紫柔和棱镜边，去红噪块、去常驻爆闪、去奶糖发白，修 `"原生/糖果"` 对比度）；③ 启用 `image/ico` 内嵌任务栏图标并保留 `WS_SYSMENU`；④ 新增零依赖 `i18n.rs`（自动跟随系统首选语言切换中/英文，支持 `LIQUID_PLAYER_LANG` 覆盖）并全面接入 UI/弹窗/提示文案；⑤ 重写高颜值双语 `README.md` 与 `README_ZH.md`。

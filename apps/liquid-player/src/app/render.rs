@@ -729,6 +729,7 @@ impl LiquidPlayerApp {
                 if presented && self.rendered_frames == 0 {
                     crate::boot::mark("render.first_frame_presented");
                     crate::boot::mark_once("t_first_glass_present");
+                    crate::boot::mark_once("t_ui_ready");
                     // Tier-1 pipelines prewarm off-thread now that the
                     // first glass frame is on screen.
                     renderer.start_deferred_prewarm(gpu);
