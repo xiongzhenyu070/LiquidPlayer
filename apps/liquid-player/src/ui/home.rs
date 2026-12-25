@@ -18,6 +18,7 @@ pub(super) fn build_efficiency_home(
     win_h: f32,
     s: f32,
     mode_t: f32,
+    bg_ui_fade: f32,
     anim: &mut UiAnimator,
     items: &[MediaItem],
     preview_video_idx: Option<usize>,
@@ -115,13 +116,20 @@ pub(super) fn build_efficiency_home(
             (WidgetId::HeroOpenVideo, open_video_r, crate::i18n::tr("+ 打开视频", "+ Open"), true),
             (WidgetId::HeroOpenFolder, open_folder_r, crate::i18n::tr("+ 导入目录", "+ Folder"), false),
         ] {
+            // Smoothly dissolve Hero buttons before reaching the Top Navigation Bar or behind centered modals.
+            let nav_clear = ((rect.y - 64.0 * s) / (18.0 * s)).clamp(0.0, 1.0);
+            let btn_alpha = hero_alpha * nav_clear * bg_ui_fade;
+            if btn_alpha <= 0.01 {
+                continue;
+            }
             let hv = anim.hover_val(wid);
             let pv = anim.press_val(wid);
             let fv = anim.flash_val(wid);
             let jv = anim.jelly_vel(wid);
             let mut p = GlassPanel::capsule(anim.magnet_rect(wid, rect), 20.0 * s);
             p.layer = UiLayer::Overlay;
-            p.opacity = hero_alpha;
+            p.z_order = 2;
+            p.opacity = btn_alpha;
             p.hover = hv;
             p.press = pv;
             p.glow = (if primary { pal.accent_glow } else { 0.08 }) + fv * 0.85;
@@ -144,15 +152,15 @@ pub(super) fn build_efficiency_home(
                     font_size: 13.5 * s,
                     line_height: 19.0 * s,
                     color: if primary {
-                        [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * hero_alpha) as u8]
+                        [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * btn_alpha) as u8]
                     } else {
-                        [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * hero_alpha) as u8]
+                        [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * btn_alpha) as u8]
                     },
                     bold: true,
                     centered: true,
                     clip_bounds: content_clip,
                 });
-                if mode_t < 0.35 {
+                if mode_t < 0.35 && nav_clear > 0.35 && bg_ui_fade > 0.35 {
                     let hit_top = rect.y.max(clip_top as f32);
                     hits.push(HitRegion {
                         id: wid,
@@ -348,6 +356,7 @@ pub(super) fn build_vinyl_coverflow(
     win_h: f32,
     s: f32,
     mode_t: f32,
+    bg_ui_fade: f32,
     anim: &mut UiAnimator,
     items: &[MediaItem],
     preview_video_idx: Option<usize>,
@@ -451,10 +460,16 @@ pub(super) fn build_vinyl_coverflow(
         dock_h,
     );
 
+    let dock_alpha = alpha * bg_ui_fade;
+    if dock_alpha <= 0.01 {
+        return;
+    }
+
     let pal = theme_palette(anim.theme, anim.color_scheme);
     let mut dock = GlassPanel::capsule(dock_rect, 30.0 * s);
     dock.layer = UiLayer::Overlay;
-    dock.opacity = alpha;
+    dock.z_order = 2;
+    dock.opacity = dock_alpha;
     dock.ior_strength = 1.15;
     dock.blur_mix = 0.52;
     dock.tint_rgba = if pal.is_native || pal.is_light {
@@ -480,7 +495,7 @@ pub(super) fn build_vinyl_coverflow(
         max_h: 26.0 * s,
         font_size: 17.0 * s,
         line_height: 23.0 * s,
-        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * alpha) as u8],
+        color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * dock_alpha) as u8],
         bold: true,
         centered: false,
         clip_bounds: Some([
@@ -519,7 +534,7 @@ pub(super) fn build_vinyl_coverflow(
         max_h: 20.0 * s,
         font_size: 12.0 * s,
         line_height: 17.0 * s,
-        color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * alpha) as u8],
+        color: [pal.text_secondary[0], pal.text_secondary[1], pal.text_secondary[2], (225.0 * dock_alpha) as u8],
         bold: false,
         centered: false,
         clip_bounds: None,
@@ -540,7 +555,8 @@ pub(super) fn build_vinyl_coverflow(
     let jv = anim.jelly_vel(WidgetId::VinylPlayCurrent);
     let mut play_btn = GlassPanel::capsule(anim.magnet_rect(WidgetId::VinylPlayCurrent, play_rect), 23.0 * s);
     play_btn.layer = UiLayer::Overlay;
-    play_btn.opacity = alpha;
+    play_btn.z_order = 3;
+    play_btn.opacity = dock_alpha;
     play_btn.hover = hv;
     play_btn.press = pv;
     play_btn.glow = pal.accent_glow + fv * 0.90;
@@ -569,15 +585,15 @@ pub(super) fn build_vinyl_coverflow(
         font_size: 14.0 * s,
         line_height: 20.0 * s,
         color: if pal.is_native {
-            [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * alpha) as u8]
+            [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * dock_alpha) as u8]
         } else {
-            [255, 255, 255, (255.0 * alpha) as u8]
+            [255, 255, 255, (255.0 * dock_alpha) as u8]
         },
         bold: true,
         centered: true,
         clip_bounds: None,
     });
-    if mode_t > 0.65 {
+    if mode_t > 0.65 && bg_ui_fade > 0.35 {
         hits.push(HitRegion {
             id: WidgetId::VinylPlayCurrent,
             rect: play_rect,

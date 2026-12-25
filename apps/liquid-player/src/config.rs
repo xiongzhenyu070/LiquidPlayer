@@ -22,6 +22,8 @@ pub struct AppConfig {
     pub audio_exclusive: bool,   // WASAPI 独占模式
     pub hdr_compute_peak: bool,  // HDR->SDR 动态峰值亮度计算
     pub hdr_output: bool,        // 实验性真 HDR 显示器直出（不支持时自动回退 SDR）
+    pub auto_check_updates: bool,
+    pub custom_update_url: String,
 }
 
 impl Default for AppConfig {
@@ -42,6 +44,8 @@ impl Default for AppConfig {
             audio_exclusive: false,
             hdr_compute_peak: false,
             hdr_output: false,
+            auto_check_updates: true,
+            custom_update_url: String::new(),
         }
     }
 }

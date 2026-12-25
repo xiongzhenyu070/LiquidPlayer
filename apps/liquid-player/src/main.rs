@@ -7,6 +7,7 @@ mod i18n;
 mod library;
 mod single_instance;
 mod ui;
+mod updater;
 mod window_fx;
 
 use app::LiquidPlayerApp;
@@ -29,6 +30,10 @@ pub enum UserEvent {
     /// the hidden window is shown.
     RendererReady(Box<liquid_glass::LiquidRenderer>),
     RendererFailed(String),
+    UpdateChecked {
+        status: updater::UpdateStatus,
+        silent: bool,
+    },
 }
 
 impl std::fmt::Debug for UserEvent {
@@ -44,6 +49,11 @@ impl std::fmt::Debug for UserEvent {
             UserEvent::MpvFailed(err) => f.debug_tuple("MpvFailed").field(err).finish(),
             UserEvent::RendererReady(_) => write!(f, "RendererReady(..)"),
             UserEvent::RendererFailed(err) => f.debug_tuple("RendererFailed").field(err).finish(),
+            UserEvent::UpdateChecked { status, silent } => f
+                .debug_struct("UpdateChecked")
+                .field("status", status)
+                .field("silent", silent)
+                .finish(),
         }
     }
 }

@@ -132,11 +132,11 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let inner_crease = exp(-pow((dist_in - 2.6 * dpi) / (1.3 * dpi), 2.0));
     let outer_line = exp(-dist_in / (0.8 * dpi));
 
-    // Real-time cursor-driven specular incidence (zero static baked white light!)
+    // Calm specular incidence when unhovered; Fluent 2 proximity light illuminates border on approach/hover
     let to_mouse = u_glob.mouse_pos - center;
     let mouse_dir = normalize(to_mouse + vec2<f32>(0.001, -0.001));
-    let mouse_prox = exp(-length(in.frag_px - u_glob.mouse_pos) / (190.0 * dpi));
-    let live_light = normalize(mix(vec2<f32>(-0.35, -0.92), mouse_dir, 0.42 + mouse_prox * 0.55));
+    let mouse_prox = exp(-length(in.frag_px - u_glob.mouse_pos) / (170.0 * dpi));
+    let live_light = normalize(mix(vec2<f32>(-0.35, -0.92), mouse_dir, 0.12 + hover * 0.48));
 
     let dir_spec = pow(max(dot(grad2, live_light), 0.0), 3.4);
     let opp_caustic = pow(max(dot(grad2, -live_light), 0.0), 3.6) * 0.52;
@@ -167,7 +167,7 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let spec_col = select(disp_rgb, mix(disp_rgb, candy_pastel, 0.55), is_candy);
     let bright_damp = mix(mix(0.88, 0.60, f32(is_candy)), mix(0.62, 0.46, f32(is_candy)), f32(is_light)); // nested select() breaks DXC, see HANDOFF
     let spec_a = clamp(
-        fresnel_rim * (0.08 + dir_spec * 0.46 + opp_caustic * 0.24 + mouse_prox * (0.14 + hover * 0.28)) * bright_damp,
+        fresnel_rim * (0.08 + dir_spec * 0.42 + opp_caustic * 0.22 + mouse_prox * (0.06 + hover * 0.28)) * bright_damp,
         0.0,
         select(0.58, 0.42, is_candy)
     );
@@ -176,8 +176,13 @@ fn fs_card_glass(in: VsOut) -> @location(0) vec4<f32> {
     let crease_a = inner_crease * select(0.10, 0.085, is_light);
     let crease_col = vec3<f32>(0.04, 0.07, 0.14);
 
-    // Razor-thin optical edge hairline
-    let line_a = outer_line * select(0.22 + hover * 0.14, 0.15 + hover * 0.10, is_light) * select(1.0, 0.72, is_candy);
+    // Razor-thin optical edge hairline + Fluent 2 perimeter proximity border reveal
+    let reveal_boost = mouse_prox * (0.26 + hover * 0.20);
+    let line_a = clamp(
+        outer_line * (select(0.20 + hover * 0.14, 0.14 + hover * 0.10, is_light) + reveal_boost) * select(1.0, 0.78, is_candy),
+        0.0,
+        0.72
+    );
     let line_col = select(
         select(vec3<f32>(0.88, 0.95, 1.0), vec3<f32>(0.12, 0.18, 0.32), is_light),
         select(vec3<f32>(0.78, 0.94, 1.0), vec3<f32>(0.36, 0.46, 0.80), is_light),

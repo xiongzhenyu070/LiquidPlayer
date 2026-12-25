@@ -178,6 +178,8 @@ pub struct GlassPanel {
     pub vel_y: f32,
     pub squircle_n: f32,
     pub liquid_knob: bool,
+    pub z_order: i32,
+    pub nav_flow: bool,
 }
 
 impl GlassPanel {
@@ -201,6 +203,8 @@ impl GlassPanel {
             vel_y: 0.0,
             squircle_n: 2.8,
             liquid_knob: false,
+            z_order: 2,
+            nav_flow: false,
         }
     }
 
@@ -208,6 +212,13 @@ impl GlassPanel {
         let (prog_val, has_prog) = match self.progress_fill {
             Some(p) => (p.clamp(0.0, 1.0), 1.0),
             None => (-1.0, 0.0),
+        };
+        let mode_flag = if self.nav_flow {
+            2.0
+        } else if self.liquid_knob {
+            1.0
+        } else {
+            0.0
         };
         GlassPanelGpu {
             rect: self.rect.to_array(),
@@ -224,7 +235,7 @@ impl GlassPanel {
                 self.vel_x,
                 self.vel_y,
                 self.squircle_n,
-                if self.liquid_knob { 1.0 } else { 0.0 },
+                mode_flag,
             ],
         }
     }
@@ -285,6 +296,8 @@ pub struct FrameScene<'a> {
     /// Home vs Playing: acrylic_merge uses a stricter content-presence
     /// threshold on Home so residual alpha cannot punch through.
     pub is_home: bool,
+    /// True while a scroll spring is actively moving; pauses deferred font merges.
+    pub is_scrolling: bool,
     pub video_rect: Rect,
     pub video_corner_radius: f32,
     pub primary_color: [f32; 3],
@@ -303,7 +316,7 @@ pub(super) struct BlurStepBind {
     pub(super) _uniform_buf: Buffer,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct TextCacheKey {
     pub(super) text: String,
     pub(super) font_size_bits: u32,
@@ -312,5 +325,10 @@ pub(super) struct TextCacheKey {
     pub(super) max_h_bits: u32,
     pub(super) bold: bool,
     pub(super) centered: bool,
+}
+
+pub(super) struct CachedTextBuffer {
+    pub(super) buffer: glyphon::Buffer,
+    pub(super) last_used_frame: u64,
 }
 

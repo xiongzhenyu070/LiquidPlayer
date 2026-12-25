@@ -62,6 +62,7 @@ pub(super) fn build_settings_modal(
 
     let mut card = GlassPanel::capsule(card_r, 28.0 * s);
     card.layer = UiLayer::Overlay;
+    card.z_order = 4;
     card.opacity = alpha;
     card.blur_mix = 0.78;
     card.ior_strength = if pal.is_native { 1.18 } else { 1.06 };
@@ -101,6 +102,7 @@ pub(super) fn build_settings_modal(
     anim.settings_tab_rect = Some(tab_r);
     let mut tab_track = GlassPanel::capsule(tab_r, 16.0 * s);
     tab_track.layer = UiLayer::Overlay;
+    tab_track.z_order = 5;
     tab_track.opacity = alpha;
     tab_track.shadow = 0.2;
     tab_track.tint_rgba = pal.switch_track;
@@ -126,6 +128,7 @@ pub(super) fn build_settings_modal(
         (tab_h - 4.0 * s) * 0.5,
     );
     tab_pill.layer = UiLayer::Overlay;
+    tab_pill.z_order = 6;
     tab_pill.opacity = alpha;
     tab_pill.hover = if tab_dragging { 1.0 } else { tab_hv };
     tab_pill.press = if tab_dragging { 1.0 } else { tab_pv };
@@ -172,6 +175,7 @@ pub(super) fn build_settings_modal(
     let close_r = Rect::new(card_r.x + cw - close_sz - 20.0 * s, head_y + 1.0 * s, close_sz, close_sz);
     let mut close_btn = GlassPanel::capsule(close_r, close_sz * 0.5);
     close_btn.layer = UiLayer::Overlay;
+    close_btn.z_order = 5;
     close_btn.opacity = alpha;
     close_btn.hover = anim.hover_val(WidgetId::SettingsClose);
     close_btn.press = anim.press_val(WidgetId::SettingsClose);
@@ -200,7 +204,7 @@ pub(super) fn build_settings_modal(
     if anim.settings_tab == 0 {
         let row_h = 52.0 * s;
         let row_gap = 8.0 * s;
-        let total_rows = 13usize;
+        let total_rows = 14usize;
         let total_h = (total_rows as f32) * row_h + ((total_rows - 1) as f32) * row_gap;
         anim.settings_max_scroll = (total_h - visible_h).max(0.0);
         let scroll_y = anim.settings_scroll.value.clamp(0.0, anim.settings_max_scroll);
@@ -213,6 +217,7 @@ pub(super) fn build_settings_modal(
         let push_row_bg = |panels: &mut Vec<GlassPanel>, ry: f32| {
             let mut rp = GlassPanel::capsule(Rect::new(body_x, ry, body_w, row_h), 18.0 * s);
             rp.layer = UiLayer::Overlay;
+            rp.z_order = 5;
             rp.opacity = alpha * 0.92;
             rp.blur_mix = 0.50;
             rp.shadow = 0.15;
@@ -264,6 +269,7 @@ pub(super) fn build_settings_modal(
                                is_right: bool| {
             let mut trk = GlassPanel::capsule(rect, rect.h * 0.5);
             trk.layer = UiLayer::Overlay;
+            trk.z_order = 5;
             trk.opacity = alpha;
             trk.hover = anim.hover_val(wid);
             trk.press = anim.press_val(wid);
@@ -285,6 +291,7 @@ pub(super) fn build_settings_modal(
                 (rect.h - 4.0 * s) * 0.5,
             );
             th.layer = UiLayer::Overlay;
+            th.z_order = 6;
             th.opacity = alpha;
             th.hover = if sw_dragging { 1.0 } else { sw_hv };
             th.press = if sw_dragging { 1.0 } else { sw_pv };
@@ -391,6 +398,7 @@ pub(super) fn build_settings_modal(
             let hv = anim.hover_val(WidgetId::SetGlassOpacityBar);
             let mut track = GlassPanel::capsule(track_r, slider_h * 0.5);
             track.layer = UiLayer::Overlay;
+            track.z_order = 5;
             track.opacity = alpha;
             track.hover = hv;
             track.press = if anim.dragging_glass_opacity { 1.0 } else { 0.0 };
@@ -461,6 +469,7 @@ pub(super) fn build_settings_modal(
             let dur_r = Rect::new(body_x + body_w - dur_w - 12.0 * s, sw_y, dur_w, seg_h);
             let mut dur_p = GlassPanel::capsule(dur_r, seg_h * 0.5);
             dur_p.layer = UiLayer::Overlay;
+            dur_p.z_order = 5;
             dur_p.opacity = alpha;
             dur_p.hover = anim.hover_val(WidgetId::SetCyclePreviewDur);
             dur_p.press = anim.press_val(WidgetId::SetCyclePreviewDur);
@@ -584,6 +593,7 @@ pub(super) fn build_settings_modal(
             let q_y = y + (row_h - seg_h) * 0.5;
             let mut q_track = GlassPanel::capsule(Rect::new(q_x, q_y, q_total_w, seg_h), seg_h * 0.5);
             q_track.layer = UiLayer::Overlay;
+            q_track.z_order = 5;
             q_track.opacity = alpha;
             q_track.shadow = 0.08;
             q_track.tint_rgba = pal.switch_track;
@@ -600,6 +610,7 @@ pub(super) fn build_settings_modal(
             );
             let mut pill = GlassPanel::capsule(pill_r, (seg_h - 4.0 * s) * 0.5);
             pill.layer = UiLayer::Overlay;
+            pill.z_order = 6;
             pill.opacity = alpha;
             pill.glow = pal.accent_glow + q_fv * 0.85;
             pill.vel_x = (q_v * 0.9).clamp(-1.0, 1.0);
@@ -732,13 +743,35 @@ pub(super) fn build_settings_modal(
                 cfg.hdr_output,
             );
         }
+        y += row_h + row_gap;
+
+        // 13. 自动检查更新
+        if row_visible(y) {
+            push_row_bg(&mut *panels, y);
+            push_row_label(
+                &mut *labels,
+                y,
+                crate::i18n::tr("自动检查更新", "Auto Check Updates"),
+                crate::i18n::tr("多源 CDN 自动检测新版本（可随时关闭）", "Multi-CDN update check on startup"),
+                std_lbl_w,
+            );
+            push_seg_switch(
+                &mut *panels, &mut *labels, &mut *hits, anim,
+                WidgetId::SetToggleAutoUpdate,
+                Rect::new(seg_x, y + (row_h - seg_h) * 0.5, seg_w, seg_h),
+                crate::i18n::tr("关闭", "Off"),
+                crate::i18n::tr("开启", "On"),
+                cfg.auto_check_updates,
+            );
+        }
     } else {
-        // About Page: concise description (still in development)
+        // About Page: concise description + multi-source update check
         anim.settings_max_scroll = 0.0;
         let mut y = body_top;
         let hero_h = 90.0 * s;
         let mut about_hero = GlassPanel::capsule(Rect::new(body_x, y, body_w, hero_h), 20.0 * s);
         about_hero.layer = UiLayer::Overlay;
+        about_hero.z_order = 5;
         about_hero.opacity = alpha;
         about_hero.blur_mix = 0.48;
         about_hero.glow = pal.accent_glow;
@@ -777,7 +810,151 @@ pub(super) fn build_settings_modal(
             clip_bounds: body_clip,
         });
 
-        y += hero_h + 18.0 * s;
+        y += hero_h + 12.0 * s;
+
+        // Multi-source version check card
+        let upd_h = 54.0 * s;
+        let mut upd_card = GlassPanel::capsule(Rect::new(body_x, y, body_w, upd_h), 18.0 * s);
+        upd_card.layer = UiLayer::Overlay;
+        upd_card.z_order = 5;
+        upd_card.opacity = alpha * 0.94;
+        upd_card.blur_mix = 0.50;
+        upd_card.shadow = 0.14;
+        upd_card.tint_rgba = if pal.is_light {
+            [0.98, 0.99, 1.0, 0.24]
+        } else {
+            [0.11, 0.14, 0.21, 0.36]
+        };
+        panels.push(upd_card);
+
+        let (upd_title, upd_desc, btn_txt, is_avail) = match &anim.update_status {
+            crate::updater::UpdateStatus::Idle => (
+                crate::i18n::tr("软件更新", "Software Update").to_string(),
+                crate::i18n::tr("多源 CDN / GitHub 自动回退检测", "Multi-CDN / GitHub fallback checker").to_string(),
+                crate::i18n::tr("检查更新", "Check").to_string(),
+                false,
+            ),
+            crate::updater::UpdateStatus::Checking => (
+                crate::i18n::tr("正在检查更新...", "Checking for updates...").to_string(),
+                crate::i18n::tr("正在尝试 jsDelivr CDN 与 GitHub 接口", "Trying jsDelivr CDN & GitHub API").to_string(),
+                crate::i18n::tr("检查中...", "Checking...").to_string(),
+                false,
+            ),
+            crate::updater::UpdateStatus::UpToDate { current, source } => (
+                if crate::i18n::is_en() {
+                    format!("Up to date (v{current})")
+                } else {
+                    format!("已是最新版本 (v{current})")
+                },
+                if crate::i18n::is_en() {
+                    format!("Verified via {source}")
+                } else {
+                    format!("检测来源：{source}")
+                },
+                crate::i18n::tr("重新检查", "Recheck").to_string(),
+                false,
+            ),
+            crate::updater::UpdateStatus::Available(info) => (
+                if crate::i18n::is_en() {
+                    format!("New version v{} available", info.version)
+                } else {
+                    format!("发现新版本 v{}", info.version)
+                },
+                if !info.notes.is_empty() {
+                    info.notes.clone()
+                } else if crate::i18n::is_en() {
+                    format!("Source: {}", info.source_label)
+                } else {
+                    format!("来源：{}", info.source_label)
+                },
+                if crate::i18n::is_en() {
+                    format!("Get v{}", info.version)
+                } else {
+                    format!("下载 v{}", info.version)
+                },
+                true,
+            ),
+            crate::updater::UpdateStatus::Failed(_) => (
+                crate::i18n::tr("暂时无法连接更新源", "Unable to reach update servers").to_string(),
+                crate::i18n::tr("请检查网络或代理设置后重试", "Check network or proxy and retry").to_string(),
+                crate::i18n::tr("点击重试", "Retry").to_string(),
+                false,
+            ),
+        };
+
+        let btn_w = 112.0 * s;
+        let btn_h = 30.0 * s;
+        let btn_r = Rect::new(body_x + body_w - btn_w - 12.0 * s, y + (upd_h - btn_h) * 0.5, btn_w, btn_h);
+        let max_upd_lbl_w = (body_w - btn_w - 38.0 * s).max(120.0 * s);
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: upd_title,
+            x: body_x + 14.0 * s,
+            y: y + 9.0 * s,
+            max_w: max_upd_lbl_w,
+            max_h: 18.0 * s,
+            font_size: 13.0 * s,
+            line_height: 17.0 * s,
+            color: [tp[0], tp[1], tp[2], (255.0 * alpha) as u8],
+            bold: true,
+            centered: false,
+            clip_bounds: body_clip,
+        });
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: super::hit_test::truncate_middle_for_width(&upd_desc, max_upd_lbl_w, 10.5 * s),
+            x: body_x + 14.0 * s,
+            y: y + 29.0 * s,
+            max_w: max_upd_lbl_w,
+            max_h: 16.0 * s,
+            font_size: 10.5 * s,
+            line_height: 14.0 * s,
+            color: [ts[0], ts[1], ts[2], (225.0 * alpha) as u8],
+            bold: false,
+            centered: false,
+            clip_bounds: body_clip,
+        });
+
+        let uhv = anim.hover_val(WidgetId::SettingsUpdateAction);
+        let upv = anim.press_val(WidgetId::SettingsUpdateAction);
+        let mut u_btn = GlassPanel::capsule(btn_r, btn_h * 0.5);
+        u_btn.layer = UiLayer::Overlay;
+        u_btn.z_order = 6;
+        u_btn.opacity = alpha;
+        u_btn.hover = uhv;
+        u_btn.press = upv;
+        u_btn.shadow = 0.25;
+        u_btn.glow = if is_avail { pal.accent_glow + 0.30 } else { 0.0 };
+        u_btn.tint_rgba = if is_avail {
+            [0.18, 0.56, 0.98, 0.72]
+        } else {
+            pal.button
+        };
+        panels.push(u_btn);
+        labels.push(TextLabel {
+            layer: UiLayer::Overlay,
+            text: btn_txt,
+            x: btn_r.x,
+            y: btn_r.y + 7.0 * s,
+            max_w: btn_r.w,
+            max_h: btn_r.h,
+            font_size: 11.5 * s,
+            line_height: 15.0 * s,
+            color: if is_avail {
+                [255, 255, 255, (255.0 * alpha) as u8]
+            } else {
+                [tp[0], tp[1], tp[2], (250.0 * alpha) as u8]
+            },
+            bold: true,
+            centered: true,
+            clip_bounds: body_clip,
+        });
+        hits.push(HitRegion {
+            id: WidgetId::SettingsUpdateAction,
+            rect: btn_r,
+        });
+
+        y += upd_h + 16.0 * s;
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
             text: crate::i18n::tr("致谢开源项目", "Open-Source Credits").to_string(),
@@ -808,6 +985,7 @@ pub(super) fn build_settings_modal(
             }
             let mut cp = GlassPanel::capsule(Rect::new(body_x, y, body_w, item_h), 16.0 * s);
             cp.layer = UiLayer::Overlay;
+            cp.z_order = 5;
             cp.opacity = alpha * 0.92;
             cp.blur_mix = 0.48;
             cp.shadow = 0.15;

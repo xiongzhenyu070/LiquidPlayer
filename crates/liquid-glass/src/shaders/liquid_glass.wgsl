@@ -106,7 +106,7 @@ fn sd_squircle(p: vec2<f32>, b: vec2<f32>, r: f32, n: f32) -> f32 {
 
 fn sd_panel(p: vec2<f32>, b: vec2<f32>, r: f32, motion: vec4<f32>, icon_info: vec4<f32>, dpi: f32) -> f32 {
     let d_base = sd_squircle(p, b, r, motion.z);
-    if (motion.w > 0.5 && icon_info.z >= 0.0 && icon_info.w > 0.5) {
+    if (motion.w > 0.5 && motion.w < 1.5 && icon_info.z >= 0.0 && icon_info.w > 0.5) {
         let knob_x = -b.x + (b.x * 2.0) * clamp(icon_info.z, 0.0, 1.0);
         let knob_r = b.y * 1.38;
         let d_knob = length(p - vec2<f32>(knob_x, 0.0)) - knob_r;
@@ -346,6 +346,32 @@ fn sample_liquid_blur(
     return vec4<f32>(acc_r, acc_g, acc_b, acc_a);
 }
 
+// Uniform 5-tap element-wide luminance probe for icons and sliders (never per-pixel split).
+fn sample_element_luma(center: vec2<f32>, half_sz: vec2<f32>, inv_scr: vec2<f32>, is_light: bool) -> vec2<f32> {
+    let o1 = vec2<f32>(-0.35, -0.25) * half_sz;
+    let o2 = vec2<f32>(0.35, -0.25) * half_sz;
+    let o3 = vec2<f32>(-0.35, 0.25) * half_sz;
+    let o4 = vec2<f32>(0.35, 0.25) * half_sz;
+    let s0 = textureSampleLevel(scene_tex, linear_sampler, clamp(center * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s1 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o1) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s2 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o2) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s3 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o3) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s4 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o4) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let avg = (s0 + s1 + s2 + s3 + s4) * 0.2;
+    let ua = clamp(avg.a, 0.0, 1.0);
+    let has_c = smoothstep(0.25, 0.55, ua);
+    var luma: f32;
+    if (ua > 0.30) {
+        let straight = clamp(avg.rgb / max(ua, 0.01), vec3<f32>(0.0), vec3<f32>(1.0));
+        luma = dot(straight, vec3<f32>(0.2126, 0.7152, 0.0722));
+    } else if (is_light) {
+        luma = 0.85;
+    } else {
+        luma = 0.15;
+    }
+    return vec2<f32>(luma, has_c);
+}
+
 @fragment
 fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
     let center = in.rect.xy + in.rect.zw * 0.5;
@@ -474,15 +500,24 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let ring = exp(-hx * hx);
         glass_rgb *= dim_f(1.0 - ring * (right * 0.9 + up * 0.5 + left * 0.4 + down * 0.3) * inner * 1.5);
 
-        // Clean icy liquid slider fill
+        // Clean icy liquid slider fill with unified element-wide contrast over bright/dark video
         let prog = in.icon_info.z;
         if (prog >= 0.0 && in.icon_info.w > 0.5) {
+            let elem_p = sample_element_luma(center, half_sz, inv_scr, u_glob.light_mode > 0.5);
+            var dark_s = f32(u_glob.light_mode > 0.5);
+            if (elem_p.y > 0.5) {
+                dark_s = smoothstep(0.50, 0.68, elem_p.x);
+            }
             let fill_x = -half_sz.x + in.rect.z * clamp(prog, 0.0, 1.0);
             let fill_mask = 1.0 - smoothstep(fill_x - 1.2, fill_x + 1.2, local_p.x);
-            let accent_fill = mix(vec3<f32>(0.90, 0.95, 1.0), vec3<f32>(1.0, 1.0, 1.0), panel_uv.x);
-            glass_rgb = mix(glass_rgb, accent_fill, fill_mask * 0.72);
-            let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.28 * step(0.005, prog);
-            glass_rgb += vec3<f32>(0.96, 0.99, 1.0) * tip_glow;
+            let accent_fill = mix(
+                mix(vec3<f32>(0.90, 0.95, 1.0), vec3<f32>(1.0, 1.0, 1.0), panel_uv.x),
+                vec3<f32>(0.10, 0.36, 0.86),
+                dark_s
+            );
+            glass_rgb = mix(glass_rgb, accent_fill, fill_mask * 0.82);
+            let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.24 * step(0.005, prog);
+            glass_rgb += mix(vec3<f32>(0.96, 0.99, 1.0), vec3<f32>(0.24, 0.52, 0.96), dark_s) * tip_glow;
         }
 
         // Rim light + true height-normal Fresnel (verbatim bilal constants, no extra white shine stroke)
@@ -553,11 +588,8 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let blur_amt_c = clamp(blur_mix * (0.14 + pow(clamp(u_glob.glass_opacity, 0.0, 1.0), 1.3) * 0.72) * (1.0 - rim_clarity), 0.04, 0.76);
         let sampled_c = sample_liquid_blur(uv_r, uv_g, uv_b, blur_amt_c, dpi, inv_scr);
         under_a = clamp(sampled_c.a, 0.0, 1.0);
-        // Flowing light is strictly restricted to the Top Navigation Bar capsule; all other panels stay calm & static.
-        let is_top_navbar = in.rect.y < 40.0 * dpi
-            && in.rect.z > u_glob.screen_size.x * 0.65
-            && in.rect.w > 30.0 * dpi
-            && in.rect.w < 76.0 * dpi;
+        // Explicit nav_flow flag (`motion.w > 1.5`) ensures ONLY the Top Navigation Bar ever animates.
+        let is_top_navbar = in.motion.w > 1.5;
         let nav_time = select(0.0, u_glob.time, is_top_navbar);
 
         // Soft ice-blue <-> sakura-lavender candy base (static everywhere except gentle shimmer on top navbar)
@@ -582,10 +614,19 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
 
         let prog = in.icon_info.z;
         if (prog >= 0.0 && in.icon_info.w > 0.5) {
+            let elem_p = sample_element_luma(center, half_sz, inv_scr, u_glob.light_mode > 0.5);
+            var dark_s = f32(u_glob.light_mode > 0.5);
+            if (elem_p.y > 0.5) {
+                dark_s = smoothstep(0.50, 0.68, elem_p.x);
+            }
             let fill_x = -half_sz.x + in.rect.z * clamp(prog, 0.0, 1.0);
             let fill_mask = 1.0 - smoothstep(fill_x - 1.2, fill_x + 1.2, local_p.x);
-            let candy_fill = mix(vec3<f32>(0.42, 0.78, 1.0), vec3<f32>(0.86, 0.62, 0.98), panel_uv.x);
-            glass_rgb = mix(glass_rgb, candy_fill, fill_mask * 0.78);
+            let candy_fill = mix(
+                mix(vec3<f32>(0.42, 0.78, 1.0), vec3<f32>(0.86, 0.62, 0.98), panel_uv.x),
+                vec3<f32>(0.18, 0.44, 0.88),
+                dark_s
+            );
+            glass_rgb = mix(glass_rgb, candy_fill, fill_mask * 0.84);
             let tip_glow = exp(-abs(local_p.x - fill_x) * 0.18) * 0.16 * step(0.005, prog);
             glass_rgb += vec3<f32>(0.76, 0.90, 1.0) * tip_glow;
         }
@@ -613,30 +654,30 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
             + mouse_sheen * fresnel_rim_c;
         spec_energy = clamp(candy_rim_energy, 0.0, 0.85);
         if (is_top_navbar) {
-            let ft = u_glob.time * 0.70;
-            let c1_u = 0.5 + 0.42 * sin(ft * 0.72);
-            let c2_u = 0.5 + 0.40 * cos(ft * 0.53 + 1.5);
-            let d1 = (panel_uv.x + (panel_uv.y - 0.5) * 0.16) - c1_u;
-            let d2 = (panel_uv.x - (panel_uv.y - 0.5) * 0.14) - c2_u;
-            let orb1 = exp(-d1 * d1 * 10.5);
-            let orb2 = exp(-d2 * d2 * 12.0);
-            let wave = 0.5 + 0.5 * sin(panel_uv.x * 4.5 - ft * 0.90 + panel_uv.y * 1.2);
-            let raw_nav = orb1 * 0.65 + orb2 * 0.52 + wave * 0.14;
+            let ft = u_glob.time * 0.95;
+            let c1_u = 0.5 + 0.44 * sin(ft * 0.78);
+            let c2_u = 0.5 + 0.42 * cos(ft * 0.61 + 1.4);
+            let d1 = (panel_uv.x + (panel_uv.y - 0.5) * 0.20) - c1_u;
+            let d2 = (panel_uv.x - (panel_uv.y - 0.5) * 0.18) - c2_u;
+            let orb1 = exp(-d1 * d1 * 11.5);
+            let orb2 = exp(-d2 * d2 * 13.0);
+            let wave = 0.5 + 0.5 * sin(panel_uv.x * 5.2 - ft * 1.15 + panel_uv.y * 1.4);
+            let raw_nav = orb1 * 0.78 + orb2 * 0.68 + wave * 0.16;
             if (u_glob.light_mode > 0.5) {
-                // Whisper-soft pale ice-blue <-> pure pearl mist over light Candy navbar
-                let nav_ice = vec3<f32>(0.76, 0.90, 1.0);
-                let nav_pearl = vec3<f32>(0.99, 0.96, 1.0);
-                let nav_sheen = mix(nav_ice, nav_pearl, clamp(orb2 * 0.68 + wave * 0.32, 0.0, 1.0));
-                let nav_a = clamp(raw_nav * 0.18, 0.0, 0.20);
+                // Airy pale ice-blue <-> pale sakura-pearl silk ribbon over light Candy navbar
+                let nav_ice = vec3<f32>(0.54, 0.80, 1.0);
+                let nav_pearl = vec3<f32>(1.0, 0.85, 0.99);
+                let nav_sheen = mix(nav_ice, nav_pearl, clamp(orb2 / max(orb1 + orb2, 0.001), 0.0, 1.0));
+                let nav_a = clamp(raw_nav * 0.44, 0.0, 0.46);
                 glass_rgb = mix(glass_rgb, nav_sheen, nav_a);
             } else {
-                let nav_ice = vec3<f32>(0.44, 0.58, 0.76);
-                let nav_blush = vec3<f32>(0.58, 0.46, 0.68);
-                let nav_sheen = mix(nav_ice, nav_blush, clamp(orb2 * 0.65 + wave * 0.35, 0.0, 1.0));
-                let nav_a = clamp(raw_nav * 0.16, 0.0, 0.18);
+                let nav_ice = vec3<f32>(0.64, 0.82, 1.0);
+                let nav_blush = vec3<f32>(0.84, 0.70, 0.96);
+                let nav_sheen = mix(nav_ice, nav_blush, clamp(orb2 / max(orb1 + orb2, 0.001), 0.0, 1.0));
+                let nav_a = clamp(raw_nav * 0.24, 0.0, 0.26);
                 glass_rgb = mix(glass_rgb, nav_sheen, nav_a);
             }
-            spec_energy = clamp(spec_energy + raw_nav * 0.09, 0.0, 0.90);
+            spec_energy = clamp(spec_energy + fresnel_rim_c * orb1 * 0.16 + raw_nav * 0.12, 0.0, 0.94);
         }
         glass_rgb += vec3<f32>(0.90, 0.95, 1.0) * candy_rim_energy;
         glass_rgb += irid_rim * (fresnel_rim_c * (0.26 + dir_spec_c * 0.24 + mouse_prox * 0.14 + hover * 0.10) + inner_caustic_c * 0.38);
@@ -647,7 +688,7 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Vector SDF icon overlay if icon_id >= 1 (GPU real-time adaptive black/white ink)
+    // Vector SDF icon overlay if icon_id >= 1 (unified element-wide adaptive black/white ink)
     var icon_cov = 0.0;
     let icon_id = i32(round(in.icon_info.x));
     if (icon_id > 0) {
@@ -655,26 +696,11 @@ fn fs_glass(in: VsOut) -> @location(0) vec4<f32> {
         let ip = local_p / max(icon_radius, 1.0);
         let idist = eval_vector_icon(ip, icon_id) * icon_radius;
         let icon_alpha = 1.0 - smoothstep(-0.75, 0.75, idist);
-        let under_rgb = textureSampleLevel(
-            scene_tex,
-            linear_sampler,
-            clamp(center * inv_scr, vec2<f32>(0.01), vec2<f32>(0.99)),
-            2.5
-        ).rgb;
-        // Branch instead of mix(): the sampled/divided arm must not be
-    // evaluated when there is no content under the glass. Pure-constant
-    // nested mix() elsewhere stays (DXC-safe, see HANDOFF).
-    var under_luma: f32;
-    if (under_a > 0.35) {
-        under_luma = dot(under_rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722));
-    } else if (u_glob.light_mode > 0.5) {
-        under_luma = 0.85;
-    } else {
-        under_luma = 0.15;
-    }
+        let elem_p = sample_element_luma(center, half_sz, inv_scr, u_glob.light_mode > 0.5);
+        let under_luma = elem_p.x;
         icon_cov = icon_alpha * 0.96;
-        let dark_ink = smoothstep(0.45, 0.62, under_luma);
-        let adaptive_icon_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.11), dark_ink);
+        let dark_ink = smoothstep(0.46, 0.62, under_luma);
+        let adaptive_icon_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.12), dark_ink);
         glass_rgb = mix(glass_rgb, adaptive_icon_rgb, icon_alpha * 0.96);
     }
 

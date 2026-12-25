@@ -32,6 +32,8 @@ pub enum WidgetId {
     SetToggleExclusive,
     SetToggleHdrPeak,
     SetToggleHdrOutput,
+    SetToggleAutoUpdate,
+    SettingsUpdateAction,
     HeroOpenVideo,
     HeroOpenFolder,
     VinylPlayCurrent,
@@ -78,6 +80,7 @@ impl WidgetId {
                 | WidgetId::SetToggleExclusive
                 | WidgetId::SetToggleHdrPeak
                 | WidgetId::SetToggleHdrOutput
+                | WidgetId::SetToggleAutoUpdate
         )
     }
 }

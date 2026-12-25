@@ -224,6 +224,33 @@ fn eval_vector_icon(p_raw: vec2<f32>, icon_id: i32) -> f32 {
     return d;
 }
 
+// Uniform 5-tap element-wide luminance probe so every pixel of an icon or slider
+// switches cleanly between black/white together as one unified element.
+fn sample_element_luma(center: vec2<f32>, half_sz: vec2<f32>, inv_scr: vec2<f32>, is_light: bool) -> vec2<f32> {
+    let o1 = vec2<f32>(-0.35, -0.25) * half_sz;
+    let o2 = vec2<f32>(0.35, -0.25) * half_sz;
+    let o3 = vec2<f32>(-0.35, 0.25) * half_sz;
+    let o4 = vec2<f32>(0.35, 0.25) * half_sz;
+    let s0 = textureSampleLevel(scene_tex, linear_sampler, clamp(center * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s1 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o1) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s2 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o2) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s3 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o3) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let s4 = textureSampleLevel(scene_tex, linear_sampler, clamp((center + o4) * inv_scr, vec2<f32>(0.005), vec2<f32>(0.995)), 2.0);
+    let avg = (s0 + s1 + s2 + s3 + s4) * 0.2;
+    let ua = clamp(avg.a, 0.0, 1.0);
+    let has_c = smoothstep(0.25, 0.55, ua);
+    var luma: f32;
+    if (ua > 0.30) {
+        let straight = clamp(avg.rgb / max(ua, 0.01), vec3<f32>(0.0), vec3<f32>(1.0));
+        luma = dot(straight, vec3<f32>(0.2126, 0.7152, 0.0722));
+    } else if (is_light) {
+        luma = 0.85;
+    } else {
+        luma = 0.15;
+    }
+    return vec2<f32>(luma, has_c);
+}
+
 @fragment
 fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     let opacity = clamp(in.style.w, 0.0, 1.0);
@@ -266,10 +293,10 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     let mouse_dir = normalize(to_mouse + vec2<f32>(0.001, -0.001));
     let mouse_dist = length(in.frag_px - u_glob.mouse_pos);
     let mouse_prox = exp(-mouse_dist / (92.0 * dpi));
-    let live_light = normalize(mix(vec2<f32>(-0.36, -0.92), mouse_dir, 0.42 + mouse_prox * 0.54 + press * 0.25));
+    let live_light = normalize(mix(vec2<f32>(-0.36, -0.92), mouse_dir, 0.14 + hover * 0.42 + press * 0.25));
     let dir_spec = pow(max(dot(grad2, live_light), 0.0), 2.8);
     let back_spec = pow(max(dot(grad2, -live_light), 0.0), 3.2) * 0.52;
-    let mouse_sheen = mouse_prox * (0.22 + hover * 0.32 + press * 0.28);
+    let mouse_sheen = mouse_prox * (0.03 + hover * 0.26 + press * 0.26);
     let panel_u = clamp((local_p.x + half_sz.x) / max(in.rect.z, 1.0), 0.0, 1.0);
     let panel_v = clamp((local_p.y + half_sz.y) / max(in.rect.w, 1.0), 0.0, 1.0);
     let is_candy = u_glob.theme_mode > 0.5;
@@ -318,11 +345,8 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         is_candy
     );
 
-    // Detect the Top Navigation Bar capsule uniquely so subtle flowing light stays strictly on the navbar.
-    let is_top_navbar = in.rect.y < 40.0 * dpi
-        && in.rect.z > u_glob.screen_size.x * 0.65
-        && in.rect.w > 30.0 * dpi
-        && in.rect.w < 76.0 * dpi;
+    // Explicit nav_flow flag (`motion.w > 1.5`) ensures ONLY the Top Navigation Bar ever animates.
+    let is_top_navbar = in.motion.w > 1.5;
     let nav_t = select(0.0, u_glob.time, is_top_navbar);
 
     // Dynamic prism & scene-colored specular: restrained so it never double-stacks over liquid-rust Pass 2
@@ -360,39 +384,49 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
     out_rgb = line_col * line_a + out_rgb * (1.0 - line_a);
     out_a = line_a + out_a * (1.0 - line_a);
 
-    // Whisper-soft flowing light field strictly inside the Top Navigation Bar capsule
+    // Silky, clearly visible pale blue-white / whisper-candy flowing light field strictly inside the Top Navigation Bar capsule
     if (is_top_navbar) {
-        let ft = u_glob.time * 0.70;
-        let c1_u = 0.5 + 0.42 * sin(ft * 0.72);
-        let c2_u = 0.5 + 0.40 * cos(ft * 0.53 + 1.5);
-        let d1 = (panel_u + (panel_v - 0.5) * 0.16) - c1_u;
-        let d2 = (panel_u - (panel_v - 0.5) * 0.14) - c2_u;
-        let orb1 = exp(-d1 * d1 * 10.5);
-        let orb2 = exp(-d2 * d2 * 12.0);
-        let wave = 0.5 + 0.5 * sin(panel_u * 4.5 - ft * 0.90 + panel_v * 1.2);
+        let ft = u_glob.time * 0.95;
+        let c1_u = 0.5 + 0.44 * sin(ft * 0.78);
+        let c2_u = 0.5 + 0.42 * cos(ft * 0.61 + 1.4);
+        let d1 = (panel_u + (panel_v - 0.5) * 0.20) - c1_u;
+        let d2 = (panel_u - (panel_v - 0.5) * 0.18) - c2_u;
+        let orb1 = exp(-d1 * d1 * 11.5);
+        let orb2 = exp(-d2 * d2 * 13.0);
+        let wave = 0.5 + 0.5 * sin(panel_u * 5.2 - ft * 1.15 + panel_v * 1.4);
 
-        // Very pale blue-white for Native; whisper-soft ice-white & sakura-white for Candy
-        var col_a = vec3<f32>(0.78, 0.89, 1.0);
-        var col_b = vec3<f32>(0.97, 0.99, 1.0);
+        var col1 = vec3<f32>(0.74, 0.88, 1.0);
+        var col2 = vec3<f32>(0.95, 0.98, 1.0);
+        var a1 = orb1 * 0.17;
+        var a2 = orb2 * 0.13 + wave * 0.04;
         if (is_candy) {
             if (is_light) {
-                col_a = vec3<f32>(0.86, 0.94, 1.0);
-                col_b = vec3<f32>(0.98, 0.92, 0.995);
+                col1 = vec3<f32>(0.72, 0.87, 1.0);
+                col2 = vec3<f32>(0.99, 0.88, 0.99);
+                a1 = orb1 * 0.19;
+                a2 = orb2 * 0.18 + wave * 0.04;
             } else {
-                col_a = vec3<f32>(0.76, 0.89, 1.0);
-                col_b = vec3<f32>(0.95, 0.86, 0.99);
+                col1 = vec3<f32>(0.68, 0.84, 1.0);
+                col2 = vec3<f32>(0.92, 0.80, 0.98);
+                a1 = orb1 * 0.17;
+                a2 = orb2 * 0.15 + wave * 0.04;
             }
         } else if (is_light) {
-            col_a = vec3<f32>(0.85, 0.93, 1.0);
-            col_b = vec3<f32>(0.97, 0.99, 1.0);
+            // Pale ice-sky mist ribbon alternating with luminous pure pearl-white ribbon
+            col1 = vec3<f32>(0.62, 0.82, 1.0);
+            col2 = vec3<f32>(1.0, 1.0, 1.0);
+            a1 = orb1 * 0.23;
+            a2 = orb2 * 0.22 + wave * 0.05;
         }
-        let flow_mix = clamp(orb2 * 0.65 + wave * 0.35, 0.0, 1.0);
-        let field_col = mix(col_a, col_b, flow_mix);
-        // Restrained airy alpha (~0.03..0.11): clearly visible drifting light sheen without heavy tint
-        let raw_e = orb1 * 0.62 + orb2 * 0.50 + wave * 0.14;
-        let field_a = clamp(raw_e * select(0.105, 0.095, is_light), 0.0, 0.125);
+        let field_a = clamp(a1 + a2, 0.0, 0.30);
+        let field_col = mix(col1, col2, clamp(a2 / max(a1 + a2, 0.001), 0.0, 1.0));
         out_rgb = field_col * field_a + out_rgb * (1.0 - field_a);
         out_a = field_a + out_a * (1.0 - field_a);
+
+        // Subtle travelling inner Fresnel shimmer hugging the top/bottom navbar rim
+        let rim_shimmer = fresnel_rim * orb1 * 0.14;
+        out_rgb = col2 * rim_shimmer + out_rgb * (1.0 - rim_shimmer);
+        out_a = rim_shimmer + out_a * (1.0 - rim_shimmer);
     }
 
     // Tactile liquid click ripple & optical burst when genuinely clicked/dragged (never triggered by resting glow)
@@ -412,42 +446,37 @@ fn fs_overlay(in: VsOut) -> @location(0) vec4<f32> {
         out_a = burst_a + out_a * (1.0 - burst_a);
     }
 
-    // 2. Sleek progress / volume slider fill
+    let elem_probe = sample_element_luma(center, half_sz, inv_scr, is_light);
+    let elem_luma = elem_probe.x;
+    let elem_has_content = elem_probe.y;
+
+    // 2. Sleek progress / volume slider fill (unified element-wide contrast over bright/dark video)
     if (has_prog) {
         let prog = clamp(in.icon_info.z, 0.0, 1.0);
         let fill_x = -half_sz.x + in.rect.z * prog;
         let fill_mask = (1.0 - smoothstep(fill_x - 1.0, fill_x + 1.0, local_p.x));
-        let fill_col = select(
-            vec3<f32>(0.96, 0.98, 1.0),
-            vec3<f32>(0.10, 0.48, 0.98),
-            is_light
-        );
-        let fa = fill_mask * select(0.86, 0.84, is_light);
+        var slider_dark_mix = f32(is_light);
+        if (elem_has_content > 0.5) {
+            slider_dark_mix = smoothstep(0.50, 0.68, elem_luma);
+        }
+        let fill_col = mix(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.10, 0.36, 0.86), slider_dark_mix);
+        let track_border_a = outer_hairline * slider_dark_mix * 0.24;
+        out_rgb = vec3<f32>(0.08, 0.10, 0.14) * track_border_a + out_rgb * (1.0 - track_border_a);
+        out_a = track_border_a + out_a * (1.0 - track_border_a);
+        let fa = fill_mask * 0.88;
         out_rgb = fill_col * fa + out_rgb * (1.0 - fa);
         out_a = fa + out_a * (1.0 - fa);
     }
 
-    // 3. Crisp vector SDF icon with GPU real-time adaptive black/white luminance contrast (v0.1.9)
+    // 3. Crisp vector SDF icon with unified element-wide adaptive black/white contrast
     if (icon_id > 0) {
         let icon_radius = min(half_sz.x, half_sz.y) * clamp(in.icon_info.y, 0.25, 0.75);
         let ip = local_p / max(icon_radius, 1.0);
         let idist = eval_vector_icon(ip, icon_id) * icon_radius;
         let icon_alpha = 1.0 - smoothstep(-0.75, 0.75, idist);
         if (icon_alpha > 0.002) {
-            let under_sample = textureSampleLevel(
-                scene_tex,
-                linear_sampler,
-                clamp(center * inv_scr, vec2<f32>(0.01), vec2<f32>(0.99)),
-                0.0
-            );
-            let under_a = clamp(under_sample.a, 0.0, 1.0);
-            let under_luma = select(
-                select(0.15, 0.85, is_light),
-                dot(under_sample.rgb / max(under_a, 0.01), vec3<f32>(0.2126, 0.7152, 0.0722)),
-                under_a > 0.45
-            );
-            let dark_ink = smoothstep(0.45, 0.62, under_luma);
-            let ink_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.11), dark_ink);
+            let dark_ink = smoothstep(0.46, 0.62, elem_luma);
+            let ink_rgb = mix(vec3<f32>(0.98, 0.99, 1.0), vec3<f32>(0.08, 0.09, 0.12), dark_ink);
             let ia = icon_alpha * 0.96;
             out_rgb = ink_rgb * ia + out_rgb * (1.0 - ia);
             out_a = ia + out_a * (1.0 - ia);

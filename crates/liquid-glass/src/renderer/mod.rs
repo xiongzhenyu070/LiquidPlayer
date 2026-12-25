@@ -9,6 +9,7 @@
 
 mod font_boot;
 mod liquid_bridge;
+mod luma_probe;
 mod pipelines;
 mod text;
 pub mod types;
@@ -16,9 +17,10 @@ pub mod types;
 pub use types::*;
 
 use crate::context::{srgb_view_format, GpuContext, OffscreenTargets};
+use crate::Rect;
 use glyphon::{
-    Buffer as TextBuffer, Cache as GlyphonCache, Family, FontSystem, Resolution, SwashCache,
-    TextAtlas, TextRenderer, Viewport,
+    Cache as GlyphonCache, Family, FontSystem, Resolution, SwashCache, TextAtlas, TextRenderer,
+    Viewport,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -104,6 +106,7 @@ pub struct LiquidRenderer {
     passthrough_dummy_buf: Buffer,
     backdrop_blur_buf: Buffer,
     backdrop_blur_bg: BindGroup,
+    luma_probe: luma_probe::LumaProbe,
 
     // Pass 3: Instanced Liquid Glass
     glass_bgl: BindGroupLayout,
@@ -137,10 +140,8 @@ pub struct LiquidRenderer {
     overlay_text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     overlay_text_renderer: TextRenderer,
-    text_pool: Vec<TextBuffer>,
-    text_cache: Vec<TextCacheKey>,
-    overlay_text_pool: Vec<TextBuffer>,
-    overlay_text_cache: Vec<TextCacheKey>,
+    text_cache: HashMap<TextCacheKey, CachedTextBuffer>,
+    overlay_text_cache: HashMap<TextCacheKey, CachedTextBuffer>,
     frame_counter: u64,
     cjk_family_name: Option<String>,
     // Boot step 2: background full-font-library backfill (see font_boot.rs).
@@ -436,6 +437,14 @@ impl LiquidRenderer {
             &passthrough_dummy_buf,
             &targets,
         );
+        let luma_probe = luma_probe::LumaProbe::new(
+            device,
+            queue,
+            &blur_bgl,
+            &blur_pl,
+            &linear_sampler,
+            targets.scene_base_view(),
+        );
 
         crate::boot::span("renderer.pipeline_blur_x3",_bt); let _bt=Instant::now();
         // --- Pass 3: Instanced Liquid Glass ---
@@ -685,6 +694,7 @@ impl LiquidRenderer {
             passthrough_dummy_buf,
             backdrop_blur_buf,
             backdrop_blur_bg,
+            luma_probe,
             glass_bgl,
             glass_pl,
             glass_pipeline,
@@ -709,10 +719,8 @@ impl LiquidRenderer {
             overlay_text_atlas,
             text_renderer,
             overlay_text_renderer,
-            text_pool: Vec::new(),
-            text_cache: Vec::new(),
-            overlay_text_pool: Vec::new(),
-            overlay_text_cache: Vec::new(),
+            text_cache: HashMap::new(),
+            overlay_text_cache: HashMap::new(),
             frame_counter: 0,
             cjk_family_name,
             font_ui_face,
@@ -1327,6 +1335,12 @@ impl LiquidRenderer {
         });
         self.down_steps = down_steps;
         self.passthrough_bg = passthrough_bg;
+        self.luma_probe.rebuild_bg(
+            &ctx.device,
+            &self.blur_bgl,
+            &self.linear_sampler,
+            ctx.targets.scene_base_view(),
+        );
         self.glass_bg = Self::build_glass_bg(
             &ctx.device,
             &self.glass_bgl,
@@ -1399,6 +1413,7 @@ impl LiquidRenderer {
     /// left to refract as a ghost image.
     pub fn clear_live_video(&mut self, ctx: &GpuContext) {
         self.clear_zero_copy_ring();
+        self.luma_probe.clear();
         let (tex, view) = Self::create_rgba_texture(
             &ctx.device,
             &ctx.queue,
@@ -1552,8 +1567,19 @@ impl LiquidRenderer {
     /// Returns `Ok(true)` when a frame was actually presented, `Ok(false)`
     /// when the surface was not ready (timeout/occluded/outdated) so the
     /// caller can keep the window hidden until the first real present.
+    pub fn sample_video_luma(&self, rect: Rect, screen_w: f32, screen_h: f32) -> Option<f32> {
+        self.luma_probe.sample_luma(rect, screen_w, screen_h)
+    }
+
+    pub fn live_video_palette(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.luma_probe.palette()
+    }
+
     pub fn render_frame(&mut self, ctx: &mut GpuContext, scene: &FrameScene<'_>) -> Result<bool, String> {
-        self.poll_font_backfill();
+        self.luma_probe.poll_readback(&ctx.device);
+        if !scene.is_scrolling {
+            self.poll_font_backfill();
+        }
         self.poll_deferred_prewarm(ctx);
         let sw_w = ctx.config.width;
         let sw_h = ctx.config.height;
@@ -1756,8 +1782,8 @@ impl LiquidRenderer {
                     &mut self.text_atlas,
                     &self.glyphon_viewport,
                     &mut self.text_renderer,
-                    &mut self.text_pool,
                     &mut self.text_cache,
+                    self.frame_counter,
                     &family,
                     &ctx.device,
                     &ctx.queue,
@@ -1773,8 +1799,8 @@ impl LiquidRenderer {
                     &mut self.overlay_text_atlas,
                     &self.glyphon_viewport,
                     &mut self.overlay_text_renderer,
-                    &mut self.overlay_text_pool,
                     &mut self.overlay_text_cache,
+                    self.frame_counter,
                     &family,
                     &ctx.device,
                     &ctx.queue,
@@ -1808,6 +1834,11 @@ impl LiquidRenderer {
             !need_blur && card_count == 0 && scene.labels.is_empty() && !use_sweep_target;
         let use_liquid_rust = scene.theme == GlassTheme::LiquidNative && !ctx.hdr_active;
         let clip_y = scene.content_clip_y.min(sw_h.saturating_sub(1));
+        let candy_defer_cards_to_2b = !use_liquid_rust
+            && total_panel_count > 0
+            && overlay_panel_count > 0
+            && (content_panel_count > 0 || !content_labels.is_empty());
+        let mut probe_slot: Option<usize> = None;
 
         if pure_video_fast_path {
             // Single-pass direct render to swapchain when HUD/controls are hidden (1 RenderPass total)
@@ -1859,7 +1890,7 @@ impl LiquidRenderer {
                     rpass.set_vertex_buffer(0, self.glass_instance_buf.slice(..));
                     rpass.draw(0..6, 0..(content_panel_count as u32));
                 }
-                if card_count > 0 {
+                if card_count > 0 && !candy_defer_cards_to_2b {
                     rpass.set_pipeline(self.card_pipeline.as_ref().expect("card_pipeline ensured"));
                     for (i, card) in scene.cards[..card_count].iter().enumerate() {
                         let dyn_offset = (i * size_of::<CardUniformsPadded>()) as u32;
@@ -1892,6 +1923,12 @@ impl LiquidRenderer {
                     }
                 }
             }
+
+            // Tiny 32x18 GPU luminance probe right after pass1_scene for unified per-element contrast
+            probe_slot = self.luma_probe.encode_capture_if_due(
+                &mut encoder,
+                scene.is_video_mode && scene.has_live_video,
+            );
 
             // PASS 2 (Native Apple Liquid Glass via `liquid-rust` + decoupled crisp vector overlay)
             if use_liquid_rust {
@@ -2295,6 +2332,82 @@ impl LiquidRenderer {
                 }
             }
 
+            // Secondary-menu backdrop Gaussian blur for Candy / HDR mode (matches LiquidNative parity)
+            if scene.backdrop_blur_strength > 0.01 {
+                let blur_u = BlurUniforms {
+                    texel_size: [1.0 / sw_w.max(1) as f32, 1.0 / sw_h.max(1) as f32],
+                    offset: scene.backdrop_blur_strength.clamp(0.0, 1.0),
+                    _pad: light_mode,
+                };
+                ctx.queue.write_buffer(
+                    &self.backdrop_blur_buf,
+                    0,
+                    bytemuck::bytes_of(&blur_u),
+                );
+                {
+                    let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("pass2d_candy_secondary_backdrop_blur"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &ctx.targets.content_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color::TRANSPARENT),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rpass.set_pipeline(self.backdrop_blur_pipeline.as_ref().expect("backdrop_blur_pipeline ensured"));
+                    rpass.set_bind_group(0, &self.backdrop_blur_bg, &[]);
+                    rpass.draw(0..3, 0..1);
+                }
+                encoder.copy_texture_to_texture(
+                    TexelCopyTextureInfo {
+                        texture: &ctx.targets.content_tex,
+                        mip_level: 0,
+                        origin: Origin3d::ZERO,
+                        aspect: TextureAspect::All,
+                    },
+                    TexelCopyTextureInfo {
+                        texture: &ctx.targets.scene_tex,
+                        mip_level: 0,
+                        origin: Origin3d::ZERO,
+                        aspect: TextureAspect::All,
+                    },
+                    Extent3d {
+                        width: sw_w,
+                        height: sw_h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                for (idx, step) in self.down_steps.iter().enumerate() {
+                    let target_view = &ctx.targets.scene_mip_views[idx + 1].0;
+                    let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("pass2d_candy_blur_mip_refresh"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color::TRANSPARENT),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rpass.set_pipeline(self.downsample_pipeline.as_ref().expect("downsample_pipeline ensured"));
+                    rpass.set_bind_group(0, &step.bind_group, &[]);
+                    rpass.draw(0..3, 0..1);
+                }
+            }
+
             // PASS 3 & 4 (into Swapchain, or offscreen sweep_old / sweep_new during theme sweep)
             let target_view: &TextureView = if scene.capture_sweep_old {
                 &ctx.targets.sweep_old_view
@@ -2321,7 +2434,7 @@ impl LiquidRenderer {
                     multiview_mask: None,
                 });
 
-                if need_overlay_backdrop_blur {
+                if need_overlay_backdrop_blur || scene.backdrop_blur_strength > 0.01 {
                     // `scene_tex` mip0 already contains clipped Content cards, glass panels & text
                     rpass.set_pipeline(self.passthrough_pipeline.as_ref().expect("passthrough_pipeline ensured"));
                     rpass.set_bind_group(0, &self.passthrough_bg, &[]);
@@ -2459,9 +2572,13 @@ impl LiquidRenderer {
         }
 
         ctx.queue.submit(Some(encoder.finish()));
+        self.luma_probe.arm_map_after_submit(probe_slot);
         ctx.queue.present(frame);
         self.frame_counter = self.frame_counter.wrapping_add(1);
         if self.frame_counter % 60 == 0 {
+            let fc = self.frame_counter;
+            self.text_cache.retain(|_, v| fc.saturating_sub(v.last_used_frame) <= 240);
+            self.overlay_text_cache.retain(|_, v| fc.saturating_sub(v.last_used_frame) <= 240);
             self.text_atlas.trim();
             self.overlay_text_atlas.trim();
         }

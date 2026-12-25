@@ -197,8 +197,10 @@ pub struct LiquidPlayerApp {
     last_tick: Instant,
     last_input_instant: Instant,
     last_click_instant: Option<Instant>,
+    last_wheel_instant: Option<Instant>,
     last_progress_save: Instant,
     last_fallback_tick: Instant,
+    auto_update_checked: bool,
 
     config: AppConfig,
     library: MediaLibrary,
@@ -338,8 +340,10 @@ impl LiquidPlayerApp {
             last_tick: now,
             last_input_instant: now,
             last_click_instant: None,
+            last_wheel_instant: None,
             last_progress_save: now,
             last_fallback_tick: now,
+            auto_update_checked: false,
             config,
             library,
             anim,
@@ -695,6 +699,35 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
             }
             UserEvent::MpvFailed(err) => {
                 self.on_mpv_failed(err);
+            }
+            UserEvent::UpdateChecked { status, silent } => {
+                match &status {
+                    crate::updater::UpdateStatus::Available(info) => {
+                        self.anim.show_toast(if crate::i18n::is_en() {
+                            format!("Update v{} available · Check Settings", info.version)
+                        } else {
+                            format!("发现新版本 v{} · 可前往设置查看", info.version)
+                        });
+                    }
+                    crate::updater::UpdateStatus::UpToDate { current, .. } if !silent => {
+                        self.anim.show_toast(if crate::i18n::is_en() {
+                            format!("Up to date (v{current})")
+                        } else {
+                            format!("已是最新版本 (v{current})")
+                        });
+                    }
+                    crate::updater::UpdateStatus::Failed(_) if !silent => {
+                        self.anim.show_toast(crate::i18n::tr(
+                            "检查更新失败，请检查网络或代理",
+                            "Update check failed; check network/proxy",
+                        ));
+                    }
+                    _ => {}
+                }
+                self.anim.update_status = status;
+                if let Some(ref w) = self.window {
+                    w.request_redraw();
+                }
             }
             UserEvent::FolderPicked(folder) => {
                 if self.renderer.is_none() {
@@ -1139,37 +1172,72 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
 
             WindowEvent::MouseWheel { delta, .. } => {
                 self.wake_chrome_on_activity();
-                let steps = match delta {
-                    MouseScrollDelta::LineDelta(dx, dy) => {
-                        if dx.abs() > dy.abs() {
-                            -dx
-                        } else {
-                            dy
-                        }
-                    }
-                    MouseScrollDelta::PixelDelta(pos) => {
-                        let v = if pos.x.abs() > pos.y.abs() {
-                            -pos.x
-                        } else {
-                            pos.y
-                        };
-                        (v / 48.0) as f32
-                    }
+                self.last_wheel_instant = Some(Instant::now());
+                let dpi = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.scale_factor() as f32)
+                    .unwrap_or(1.0)
+                    .clamp(1.0, 2.5);
+                let (is_pixel, raw_scroll) = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => (
+                        false,
+                        if dx.abs() > dy.abs() { -dx } else { dy },
+                    ),
+                    MouseScrollDelta::PixelDelta(pos) => (
+                        true,
+                        (if pos.x.abs() > pos.y.abs() { -pos.x } else { pos.y }) as f32,
+                    ),
                 };
+                let steps = if is_pixel { raw_scroll / (48.0 * dpi) } else { raw_scroll };
 
                 self.anim.close_context_menu();
                 if self.anim.settings_open {
-                    let next = (self.anim.settings_scroll.target - steps * 72.0)
-                        .clamp(0.0, self.anim.settings_max_scroll);
-                    self.anim.settings_scroll.set_target(next);
-                } else if self.anim.drawer_open || self.anim.info_modal_open {
-                    // Block scrolling behind secondary menus
+                    if is_pixel {
+                        let next = (self.anim.settings_scroll.value - raw_scroll)
+                            .clamp(0.0, self.anim.settings_max_scroll);
+                        self.anim.settings_scroll.snap(next);
+                    } else {
+                        let next = (self.anim.settings_scroll.target - raw_scroll * 92.0 * dpi)
+                            .clamp(0.0, self.anim.settings_max_scroll);
+                        self.anim.settings_scroll.launch_to(
+                            next,
+                            liquid_glass::SpringConfig::SCROLL,
+                            0.55,
+                        );
+                    }
+                } else if self.anim.drawer_open {
+                    if is_pixel {
+                        let next = (self.anim.drawer_scroll.value - raw_scroll)
+                            .clamp(0.0, self.anim.drawer_max_scroll);
+                        self.anim.drawer_scroll.snap(next);
+                    } else {
+                        let next = (self.anim.drawer_scroll.target - raw_scroll * 92.0 * dpi)
+                            .clamp(0.0, self.anim.drawer_max_scroll);
+                        self.anim.drawer_scroll.launch_to(
+                            next,
+                            liquid_glass::SpringConfig::SCROLL,
+                            0.55,
+                        );
+                    }
+                } else if self.anim.info_modal_open {
+                    // Block scrolling behind centered media details modal
                 } else if self.anim.page == AppPage::Home {
                     match self.anim.home_style {
                         HomeStyle::Efficiency => {
-                            let next = (self.anim.grid_scroll.target - steps * 88.0)
-                                .clamp(0.0, self.anim.grid_max_scroll);
-                            self.anim.grid_scroll.set_target(next);
+                            if is_pixel {
+                                let next = (self.anim.grid_scroll.value - raw_scroll)
+                                    .clamp(0.0, self.anim.grid_max_scroll);
+                                self.anim.grid_scroll.snap(next);
+                            } else {
+                                let next = (self.anim.grid_scroll.target - raw_scroll * 132.0 * dpi)
+                                    .clamp(0.0, self.anim.grid_max_scroll);
+                                self.anim.grid_scroll.launch_to(
+                                    next,
+                                    liquid_glass::SpringConfig::SCROLL,
+                                    0.55,
+                                );
+                            }
                         }
                         HomeStyle::VinylFlow => {
                             let n = self.library.items.len();
@@ -1335,6 +1403,17 @@ impl ApplicationHandler<UserEvent> for LiquidPlayerApp {
                 if now.duration_since(at) >= Duration::from_millis(1500) {
                     self.show_window_once("fallback_timeout");
                 }
+            }
+        }
+        // Deferred silent multi-source update check (3.5s after boot, never during smoke tests)
+        if self.window_shown
+            && !self.auto_update_checked
+            && self.config.auto_check_updates
+            && self.smoke_exit_after_ms.is_none()
+        {
+            if now.duration_since(self.boot_instant) >= Duration::from_millis(3500) {
+                self.auto_update_checked = true;
+                self.trigger_update_check(true);
             }
         }
         // Deferred font scan, Home-only fallback: with no video launch

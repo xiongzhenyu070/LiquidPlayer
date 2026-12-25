@@ -41,6 +41,17 @@ pub enum HomeStyle {
     VinylFlow,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LumaElem {
+    TopTitle,
+    TopBadge,
+    TopThemeSwitch,
+    SeekTimeLeft,
+    SeekTimeRight,
+    SpeedPill,
+    HudToast,
+}
+
 #[allow(dead_code)]
 pub struct UiAnimator {
     pub page: AppPage,
@@ -53,12 +64,15 @@ pub struct UiAnimator {
     pub chrome_reveal: Spring,    // 1.0 = visible, 0.0 = auto-hidden during fullscreen/playback
     pub drawer_open: bool,
     pub drawer_reveal: Spring,    // 0.0 = closed, 1.0 = open
+    pub drawer_scroll: Spring,
+    pub drawer_max_scroll: f32,
     pub settings_open: bool,
     pub settings_reveal: Spring,  // 0.0 = closed, 1.0 = open
     pub settings_tab: usize,      // 0 = General, 1 = About
     pub settings_tab_morph: Spring,
     pub settings_scroll: Spring,
     pub settings_max_scroll: f32,
+    pub update_status: crate::updater::UpdateStatus,
     pub ctx_menu_open: bool,
     pub ctx_menu_item: Option<usize>,
     pub ctx_menu_pos: [f32; 2],
@@ -87,6 +101,8 @@ pub struct UiAnimator {
     flash_springs: HashMap<WidgetId, Spring>,
     switch_springs: HashMap<WidgetId, Spring>,
     widget_centers: HashMap<WidgetId, [f32; 2]>,
+    elem_luma: HashMap<LumaElem, f32>,
+    elem_rects: HashMap<LumaElem, Rect>,
     pub mouse_pos: [f32; 2],
     pub dpi_scale: f32,
     pub active_pressed: Option<WidgetId>,
@@ -119,12 +135,15 @@ impl UiAnimator {
             chrome_reveal: Spring::new(1.0, SpringConfig::BOUNCY),
             drawer_open: false,
             drawer_reveal: Spring::new(0.0, SpringConfig::EMERGE),
+            drawer_scroll: Spring::new(0.0, SpringConfig::SCROLL),
+            drawer_max_scroll: 0.0,
             settings_open: false,
             settings_reveal: Spring::new(0.0, SpringConfig::EMERGE),
             settings_tab: 0,
             settings_tab_morph: Spring::new(0.0, SpringConfig::BOUNCY),
-            settings_scroll: Spring::new(0.0, SpringConfig::FLUID),
+            settings_scroll: Spring::new(0.0, SpringConfig::SCROLL),
             settings_max_scroll: 0.0,
+            update_status: crate::updater::UpdateStatus::Idle,
             ctx_menu_open: false,
             ctx_menu_item: None,
             ctx_menu_pos: [0.0, 0.0],
@@ -139,7 +158,7 @@ impl UiAnimator {
             audio_cover_morph: Spring::new(1.0, SpringConfig::FLUID),
             carousel_pos: Spring::new(0.0, SpringConfig::CAROUSEL),
             selected_idx: 0,
-            grid_scroll: Spring::new(0.0, SpringConfig::FLUID),
+            grid_scroll: Spring::new(0.0, SpringConfig::SCROLL),
             grid_max_scroll: 0.0,
             ambient_primary: SpringColor::new([0.20, 0.58, 0.96], SpringConfig::AMBIENT),
             ambient_secondary: SpringColor::new([0.52, 0.26, 0.90], SpringConfig::AMBIENT),
@@ -153,6 +172,8 @@ impl UiAnimator {
             flash_springs: HashMap::new(),
             switch_springs: HashMap::new(),
             widget_centers: HashMap::new(),
+            elem_luma: HashMap::new(),
+            elem_rects: HashMap::new(),
             mouse_pos: [0.0, 0.0],
             dpi_scale: 1.0,
             active_pressed: None,
@@ -426,6 +447,10 @@ impl UiAnimator {
             self.drawer_reveal.step(dt);
             animating = true;
         }
+        if !self.drawer_scroll.is_settled(1e-2) {
+            self.drawer_scroll.step(dt);
+            animating = true;
+        }
         if !self.settings_reveal.is_settled(1e-3) {
             self.settings_reveal.step(dt);
             animating = true;
@@ -669,6 +694,60 @@ impl UiAnimator {
             .unwrap_or(0.0)
     }
 
+    pub fn update_video_elem_lumas(
+        &mut self,
+        dt: f32,
+        is_video_playing: bool,
+        sample_fn: impl Fn(Rect) -> Option<f32>,
+    ) {
+        if !is_video_playing {
+            self.elem_luma.clear();
+            return;
+        }
+        let alpha = 1.0 - (-dt.max(0.0) * 14.0).exp();
+        let rects: Vec<(LumaElem, Rect)> = self.elem_rects.iter().map(|(&k, &v)| (k, v)).collect();
+        for (elem, rect) in rects {
+            if let Some(raw) = sample_fn(rect) {
+                self.elem_luma
+                    .entry(elem)
+                    .and_modify(|v| *v += (raw - *v) * alpha)
+                    .or_insert(raw);
+            }
+        }
+    }
+
+    pub(super) fn elem_text_rgb(
+        &mut self,
+        elem: LumaElem,
+        rect: Rect,
+        fallback: [u8; 3],
+        secondary: bool,
+        is_video_playing: bool,
+    ) -> [u8; 3] {
+        self.elem_rects.insert(elem, rect);
+        if !is_video_playing {
+            return fallback;
+        }
+        let luma = self.elem_luma.get(&elem).copied().unwrap_or_else(|| {
+            let p = self.ambient_primary.value();
+            let s = self.ambient_secondary.value();
+            0.5 * (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+                + 0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2])
+        });
+        let t = ((luma - 0.46) / (0.62 - 0.46)).clamp(0.0, 1.0);
+        let dark_ink = t * t * (3.0 - 2.0 * t);
+        let (light_c, dark_c): ([f32; 3], [f32; 3]) = if secondary {
+            ([222.0, 230.0, 244.0], [48.0, 56.0, 70.0])
+        } else {
+            ([248.0, 250.0, 255.0], [18.0, 21.0, 28.0])
+        };
+        [
+            (light_c[0] + (dark_c[0] - light_c[0]) * dark_ink).round() as u8,
+            (light_c[1] + (dark_c[1] - light_c[1]) * dark_ink).round() as u8,
+            (light_c[2] + (dark_c[2] - light_c[2]) * dark_ink).round() as u8,
+        ]
+    }
+
     pub(super) fn adaptive_text_rgb(&self, fallback: [u8; 3], is_video_playing: bool) -> [u8; 3] {
         if !is_video_playing {
             return fallback;
@@ -764,6 +843,13 @@ pub fn build_ui_frame(
         && (active_item.map(|it| it.kind == MediaKind::Audio).unwrap_or(false)
             || (!playback.has_video && playback.duration > 0.1));
 
+    let settings_t = anim.settings_reveal.value.clamp(0.0, 1.15);
+    let drawer_t = anim.drawer_reveal.value.clamp(0.0, 1.12);
+    let info_modal_t = anim.info_modal_reveal.value.clamp(0.0, 1.15);
+    let modal_t = settings_t.max(info_modal_t);
+    // Right-hand Playlist Queue Drawer keeps Top Navigation Bar and Bottom Playback Controls visible.
+    let bg_ui_fade = (1.0 - modal_t * 1.8).clamp(0.0, 1.0);
+
     // =========================================================================
     // 1. HOME VIEWS OR AUDIO VINYL STAGE
     // =========================================================================
@@ -778,6 +864,7 @@ pub fn build_ui_frame(
                 win_h,
                 s,
                 eff_alpha,
+                bg_ui_fade,
                 anim,
                 items,
                 preview_video_idx,
@@ -794,6 +881,7 @@ pub fn build_ui_frame(
                 win_h,
                 s,
                 vinyl_alpha,
+                bg_ui_fade,
                 anim,
                 items,
                 preview_video_idx,
@@ -809,11 +897,23 @@ pub fn build_ui_frame(
         }
     }
 
-    let settings_t = anim.settings_reveal.value.clamp(0.0, 1.15);
-    let drawer_t = anim.drawer_reveal.value.clamp(0.0, 1.12);
-    let info_modal_t = anim.info_modal_reveal.value.clamp(0.0, 1.15);
-    let secondary_t = settings_t.max(drawer_t).max(info_modal_t);
-    let bg_ui_fade = (1.0 - secondary_t * 1.8).clamp(0.0, 1.0);
+    // Push DrawerBackdrop hit BEFORE top/bottom bars so clicking outside closes drawer
+    // while TopPlaylistToggle and playback controls remain directly clickable.
+    if drawer_t > 0.01 && !anim.settings_open && !anim.info_modal_open {
+        if anim.drawer_open {
+            hits.retain(|h| {
+                !matches!(
+                    h.id,
+                    WidgetId::GridCard(_)
+                        | WidgetId::VinylCard(_)
+                        | WidgetId::HeroOpenVideo
+                        | WidgetId::HeroOpenFolder
+                        | WidgetId::VinylPlayCurrent
+                )
+            });
+        }
+        build_drawer_backdrop(win_w, win_h, drawer_t, anim, &mut panels, &mut hits);
+    }
 
     // =========================================================================
     // 2. PLAYBACK BOTTOM FLOATING LIQUID GLASS CAPSULE
@@ -864,6 +964,8 @@ pub fn build_ui_frame(
         let badge_col = anim.adaptive_text_rgb(pal.badge_text, is_video_playing);
         let mut bar_panel = GlassPanel::capsule(top_bar_rect, top_bar_rect.h * 0.5);
         bar_panel.layer = UiLayer::Overlay;
+        bar_panel.z_order = 2;
+        bar_panel.nav_flow = true;
         bar_panel.opacity = chrome_alpha;
         bar_panel.blur_mix = 0.50;
         bar_panel.ior_strength = if pal.is_native { 1.15 } else { 1.05 };
@@ -903,6 +1005,7 @@ pub fn build_ui_frame(
                 18.0 * s,
             );
             back_btn.layer = UiLayer::Overlay;
+            back_btn.z_order = 3;
             back_btn.opacity = chrome_alpha;
             back_btn.hover = hv;
             back_btn.press = pv;
@@ -946,16 +1049,23 @@ pub fn build_ui_frame(
             };
             let right_controls_reserve = 382.0 * s + badge_w;
             let max_title_w = (top_bar_rect.w - right_controls_reserve - 66.0 * s).max(80.0 * s);
+            let title_r = Rect::new(
+                back_rect.x + back_rect.w + 14.0 * s,
+                top_bar_rect.y + 14.0 * s,
+                max_title_w,
+                24.0 * s,
+            );
+            let title_rgb = anim.elem_text_rgb(LumaElem::TopTitle, title_r, pal.text_primary, false, is_video_playing);
             labels.push(TextLabel {
                 layer: UiLayer::Overlay,
                 text: truncate_middle_for_width(title_str, max_title_w, 14.5 * s),
-                x: back_rect.x + back_rect.w + 14.0 * s,
-                y: top_bar_rect.y + 14.0 * s,
-                max_w: max_title_w,
-                max_h: 24.0 * s,
+                x: title_r.x,
+                y: title_r.y,
+                max_w: title_r.w,
+                max_h: title_r.h,
                 font_size: 14.5 * s,
                 line_height: 20.0 * s,
-                color: [tp[0], tp[1], tp[2], (245.0 * chrome_alpha) as u8],
+                color: [title_rgb[0], title_rgb[1], title_rgb[2], (245.0 * chrome_alpha) as u8],
                 bold: true,
                 centered: false,
                 clip_bounds: Some([
@@ -971,6 +1081,7 @@ pub fn build_ui_frame(
                 let badge_rect = Rect::new(badge_x, top_bar_rect.y + 12.0 * s, badge_w, 26.0 * s);
                 let mut b_panel = GlassPanel::capsule(badge_rect, 13.0 * s);
                 b_panel.layer = UiLayer::Overlay;
+                b_panel.z_order = 3;
                 b_panel.opacity = chrome_alpha * 0.95;
                 b_panel.shadow = 0.2;
                 b_panel.tint_rgba = if pal.is_native {
@@ -987,6 +1098,7 @@ pub fn build_ui_frame(
                     [0.28, 0.54, 0.92, if pal.is_light { 0.34 } else { 0.22 }]
                 };
                 panels.push(b_panel);
+                let b_col = anim.elem_text_rgb(LumaElem::TopBadge, badge_rect, badge_col, false, is_video_playing);
                 labels.push(TextLabel {
                     layer: UiLayer::Overlay,
                     text: badge_str,
@@ -996,7 +1108,7 @@ pub fn build_ui_frame(
                     max_h: badge_rect.h,
                     font_size: 11.0 * s,
                     line_height: 15.0 * s,
-                    color: [badge_col[0], badge_col[1], badge_col[2], (245.0 * chrome_alpha) as u8],
+                    color: [b_col[0], b_col[1], b_col[2], (245.0 * chrome_alpha) as u8],
                     bold: true,
                     centered: true,
                     clip_bounds: None,
@@ -1017,6 +1129,7 @@ pub fn build_ui_frame(
             anim.mode_switch_rect = Some(sw_rect);
             let mut track = GlassPanel::capsule(sw_rect, 18.0 * s);
             track.layer = UiLayer::Overlay;
+            track.z_order = 3;
             track.shadow = 0.25;
             track.tint_rgba = pal.switch_track;
             panels.push(track);
@@ -1035,6 +1148,7 @@ pub fn build_ui_frame(
             let active_pill_rect = Rect::new(pill_x, sw_rect.y + 3.0 * s, half_w, sw_h - 6.0 * s);
             let mut active_pill = GlassPanel::capsule(active_pill_rect, 15.0 * s);
             active_pill.layer = UiLayer::Overlay;
+            active_pill.z_order = 4;
             active_pill.ior_strength = 1.25;
             active_pill.hover = if mode_dragging { 1.0 } else { mode_hv };
             active_pill.press = if mode_dragging { 1.0 } else { mode_pv };
@@ -1122,6 +1236,7 @@ pub fn build_ui_frame(
             let fv = anim.flash_val(wid);
             let mut b = GlassPanel::capsule(anim.magnet_rect(wid, r), btn_sz * 0.5);
             b.layer = UiLayer::Overlay;
+            b.z_order = 3;
             b.opacity = chrome_alpha;
             b.hover = hv;
             b.press = pv;
@@ -1141,6 +1256,22 @@ pub fn build_ui_frame(
                 pal.button
             };
             panels.push(b);
+            if wid == WidgetId::TopSettingsToggle
+                && matches!(anim.update_status, crate::updater::UpdateStatus::Available(_))
+            {
+                let dot_sz = 7.0 * s;
+                let mut dot = GlassPanel::capsule(
+                    Rect::new(r.x + r.w - dot_sz * 0.85, r.y + dot_sz * 0.05, dot_sz, dot_sz),
+                    dot_sz * 0.5,
+                );
+                dot.layer = UiLayer::Overlay;
+                dot.z_order = 4;
+                dot.opacity = chrome_alpha;
+                dot.shadow = 0.0;
+                dot.glow = 0.72;
+                dot.tint_rgba = [0.22, 0.62, 1.0, 0.96];
+                panels.push(dot);
+            }
             hits.push(HitRegion { id: wid, rect: r });
             cursor_right -= 5.0 * s;
         }
@@ -1155,6 +1286,7 @@ pub fn build_ui_frame(
         let tpv = anim.press_val(WidgetId::TopThemeToggle);
         let mut theme_track = GlassPanel::capsule(theme_r, sw_h * 0.5);
         theme_track.layer = UiLayer::Overlay;
+        theme_track.z_order = 3;
         theme_track.opacity = chrome_alpha;
         theme_track.hover = thv;
         theme_track.press = tpv;
@@ -1174,6 +1306,7 @@ pub fn build_ui_frame(
         );
         let mut th_thumb = GlassPanel::capsule(th_thumb_r, (sw_h - 4.0 * s) * 0.5);
         th_thumb.layer = UiLayer::Overlay;
+        th_thumb.z_order = 4;
         th_thumb.opacity = chrome_alpha;
         th_thumb.hover = if th_dragging { 1.0 } else { thv };
         th_thumb.press = if th_dragging { 1.0 } else { tpv };
@@ -1195,6 +1328,8 @@ pub fn build_ui_frame(
 
         let th_left_r = Rect::new(theme_r.x + 2.0 * s, theme_r.y, th_half, sw_h);
         let th_right_r = Rect::new(theme_r.x + 2.0 * s + th_half, theme_r.y, th_half, sw_h);
+        let th_active_rgb = anim.elem_text_rgb(LumaElem::TopThemeSwitch, theme_r, pal.text_on_accent, false, is_video_playing);
+        let th_inactive_rgb = anim.elem_text_rgb(LumaElem::TopThemeSwitch, theme_r, ts, true, is_video_playing);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
             text: crate::i18n::tr("原生", "Native").to_string(),
@@ -1205,9 +1340,9 @@ pub fn build_ui_frame(
             font_size: 11.0 * s,
             line_height: 15.0 * s,
             color: if anim.theme == GlassTheme::LiquidNative {
-                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * chrome_alpha) as u8]
+                [th_active_rgb[0], th_active_rgb[1], th_active_rgb[2], (255.0 * chrome_alpha) as u8]
             } else {
-                [ts[0], ts[1], ts[2], (235.0 * chrome_alpha) as u8]
+                [th_inactive_rgb[0], th_inactive_rgb[1], th_inactive_rgb[2], (235.0 * chrome_alpha) as u8]
             },
             bold: anim.theme == GlassTheme::LiquidNative,
             centered: true,
@@ -1223,9 +1358,9 @@ pub fn build_ui_frame(
             font_size: 11.0 * s,
             line_height: 15.0 * s,
             color: if anim.theme == GlassTheme::Candy {
-                [pal.text_on_accent[0], pal.text_on_accent[1], pal.text_on_accent[2], (255.0 * chrome_alpha) as u8]
+                [th_active_rgb[0], th_active_rgb[1], th_active_rgb[2], (255.0 * chrome_alpha) as u8]
             } else {
-                [ts[0], ts[1], ts[2], (235.0 * chrome_alpha) as u8]
+                [th_inactive_rgb[0], th_inactive_rgb[1], th_inactive_rgb[2], (235.0 * chrome_alpha) as u8]
             },
             bold: anim.theme == GlassTheme::Candy,
             centered: true,
@@ -1247,6 +1382,7 @@ pub fn build_ui_frame(
 
         let mut scheme_track = GlassPanel::capsule(scheme_r, sw_h * 0.5);
         scheme_track.layer = UiLayer::Overlay;
+        scheme_track.z_order = 3;
         scheme_track.opacity = chrome_alpha;
         scheme_track.hover = shv;
         scheme_track.press = spv;
@@ -1270,6 +1406,7 @@ pub fn build_ui_frame(
         let sc_fv = anim.flash_val(WidgetId::TopSchemeToggle);
         let mut scheme_knob = GlassPanel::capsule(knob_r, knob_sz * 0.5);
         scheme_knob.layer = UiLayer::Overlay;
+        scheme_knob.z_order = 4;
         scheme_knob.opacity = chrome_alpha;
         scheme_knob.hover = if sc_dragging { 1.0 } else { shv };
         scheme_knob.press = if sc_dragging { 1.0 } else { spv };
@@ -1305,10 +1442,6 @@ pub fn build_ui_frame(
     //    (Playlist Drawer / Settings Modal / Media Details Modal)
     // =========================================================================
     if drawer_t > 0.01 && !anim.settings_open && !anim.info_modal_open {
-        if anim.drawer_open {
-            hits.clear();
-        }
-        build_drawer_backdrop(win_w, win_h, drawer_t, anim, &mut panels, &mut hits);
         build_playlist_drawer(
             win_w,
             win_h,
@@ -1389,16 +1522,31 @@ pub fn build_ui_frame(
         let pal = theme_palette(anim.theme, anim.color_scheme);
         let tw = 240.0 * s;
         let th = 38.0 * s;
-        let ty = 74.0 * s - (1.0 - toast_t) * 22.0 * s;
-        let trect = Rect::new((win_w - tw) * 0.5, ty, tw, th);
+        let (tx, ty, toast_z) = if modal_t > 0.05 {
+            (
+                (win_w - tw - 22.0 * s).max(16.0 * s),
+                win_h - th - 20.0 * s + (1.0 - toast_t) * 16.0 * s,
+                7,
+            )
+        } else {
+            (
+                (win_w - tw) * 0.5,
+                74.0 * s - (1.0 - toast_t) * 22.0 * s,
+                6,
+            )
+        };
+        let trect = Rect::new(tx, ty, tw, th);
         let mut toast_panel = GlassPanel::capsule(trect, 19.0 * s);
         toast_panel.layer = UiLayer::Overlay;
+        toast_panel.z_order = toast_z;
         toast_panel.opacity = toast_t.clamp(0.0, 1.0);
         toast_panel.ior_strength = 1.2;
         toast_panel.glow = pal.hud_glow;
         toast_panel.tint_rgba = pal.hud_toast;
         panels.push(toast_panel);
 
+        let is_video_playing = anim.page == AppPage::Playing && !is_audio_only;
+        let toast_rgb = anim.elem_text_rgb(LumaElem::HudToast, trect, pal.text_primary, false, is_video_playing);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
             text: anim.toast_text.clone(),
@@ -1408,7 +1556,7 @@ pub fn build_ui_frame(
             max_h: trect.h,
             font_size: 13.0 * s,
             line_height: 18.0 * s,
-            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (255.0 * toast_t.clamp(0.0, 1.0)) as u8],
+            color: [toast_rgb[0], toast_rgb[1], toast_rgb[2], (255.0 * toast_t.clamp(0.0, 1.0)) as u8],
             bold: true,
             centered: true,
             clip_bounds: None,

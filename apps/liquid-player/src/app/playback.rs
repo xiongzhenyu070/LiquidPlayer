@@ -525,7 +525,7 @@ impl LiquidPlayerApp {
             }
         }
 
-        if !loaded {
+        if !loaded && !self.anim.settings_open && !self.anim.info_modal_open {
             self.anim.show_toast(if zero_copy {
                 crate::i18n::tr("硬件解码已就绪", "Hardware decoding ready").to_string()
             } else {

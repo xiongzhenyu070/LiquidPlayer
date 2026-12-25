@@ -218,6 +218,7 @@ pub(super) fn build_context_menu(
 
     let mut card = GlassPanel::capsule(menu_r, 20.0 * s);
     card.layer = UiLayer::Overlay;
+    card.z_order = 4;
     card.opacity = alpha;
     card.blur_mix = 0.72;
     card.ior_strength = 1.18;
@@ -258,6 +259,7 @@ pub(super) fn build_context_menu(
 
         let mut btn = GlassPanel::capsule(mr, row_h * 0.5);
         btn.layer = UiLayer::Overlay;
+        btn.z_order = 5;
         btn.opacity = alpha;
         btn.hover = hv;
         btn.press = pv;
@@ -351,6 +353,7 @@ pub(super) fn build_media_info_modal(
 
     let mut card = GlassPanel::capsule(card_r, 28.0 * s);
     card.layer = UiLayer::Overlay;
+    card.z_order = 4;
     card.opacity = alpha;
     card.blur_mix = 0.78;
     card.ior_strength = if pal.is_native { 1.18 } else { 1.06 };
@@ -386,6 +389,7 @@ pub(super) fn build_media_info_modal(
     let close_r = Rect::new(card_r.x + cw - close_sz - 20.0 * s, head_y + 1.0 * s, close_sz, close_sz);
     let mut close_btn = GlassPanel::capsule(close_r, close_sz * 0.5);
     close_btn.layer = UiLayer::Overlay;
+    close_btn.z_order = 5;
     close_btn.opacity = alpha;
     close_btn.hover = anim.hover_val(WidgetId::MediaInfoClose);
     close_btn.press = anim.press_val(WidgetId::MediaInfoClose);
@@ -426,6 +430,7 @@ pub(super) fn build_media_info_modal(
         }
         let mut rp = GlassPanel::capsule(Rect::new(body_x, y, body_w, row_h), 12.0 * s);
         rp.layer = UiLayer::Overlay;
+        rp.z_order = 5;
         rp.opacity = alpha * 0.92;
         rp.blur_mix = 0.45;
         rp.shadow = 0.12;

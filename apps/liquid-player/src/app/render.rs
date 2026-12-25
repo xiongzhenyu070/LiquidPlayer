@@ -199,7 +199,16 @@ impl LiquidPlayerApp {
                         }
                     }
 
+                    let is_scrolling = !self.anim.grid_scroll.is_settled(0.5)
+                        || !self.anim.settings_scroll.is_settled(0.5)
+                        || !self.anim.drawer_scroll.is_settled(0.5)
+                        || self
+                            .last_wheel_instant
+                            .map(|t| now.duration_since(t) < Duration::from_millis(420))
+                            .unwrap_or(false);
+
                     // Stage D: Home preselect 300ms debounce + N-second non-looping auto-preview
+                    // Suppressed mid-scroll so libmpv never hitches scrolling cards.
                     if self.anim.page == AppPage::Home {
                         if matches!(self.hovered_widget, Some(WidgetId::GridCard(_))) {
                             self.demo_preview_pin = None;
@@ -212,16 +221,22 @@ impl LiquidPlayerApp {
                             && self.sweep_anim.is_none()
                         {
                             match self.anim.home_style {
-                                HomeStyle::Efficiency => match self.hovered_widget {
-                                    Some(WidgetId::GridCard(i))
-                                        if i < self.library.items.len() =>
-                                    {
-                                        Some(i)
+                                HomeStyle::Efficiency => {
+                                    if is_scrolling {
+                                        None
+                                    } else {
+                                        match self.hovered_widget {
+                                            Some(WidgetId::GridCard(i))
+                                                if i < self.library.items.len() =>
+                                            {
+                                                Some(i)
+                                            }
+                                            _ => self
+                                                .demo_preview_pin
+                                                .filter(|&i| i < self.library.items.len()),
+                                        }
                                     }
-                                    _ => self
-                                        .demo_preview_pin
-                                        .filter(|&i| i < self.library.items.len()),
-                                },
+                                }
                                 HomeStyle::VinylFlow => {
                                     if !self.library.items.is_empty() {
                                         Some(self.anim.selected_idx.min(self.library.items.len() - 1))
@@ -423,6 +438,9 @@ impl LiquidPlayerApp {
                                 self.has_live_video = true;
                                 zero_copy_mode = true;
                                 renderer.select_zero_copy_slot(mpv.zero_copy_ready_slot());
+                                if let Some(cols) = renderer.live_video_palette() {
+                                    self.live_video_colors = Some(cols);
+                                }
                                 if preview_is_video {
                                     self.preview.has_video_frame = true;
                                 }
@@ -558,6 +576,17 @@ impl LiquidPlayerApp {
                 // 6. Build declarative UI geometry & render 4-pass Vulkan Liquid Glass frame
                 let sz = win.inner_size();
                 let is_fs = win.fullscreen().is_some() || win.is_maximized();
+                let is_video_playing_page = self.anim.page == AppPage::Playing && !is_audio_only;
+                self.anim.update_video_elem_lumas(dt, is_video_playing_page, |r| {
+                    renderer.sample_video_luma(r, sz.width as f32, sz.height as f32)
+                });
+                let is_scrolling = !self.anim.grid_scroll.is_settled(0.5)
+                    || !self.anim.settings_scroll.is_settled(0.5)
+                    || !self.anim.drawer_scroll.is_settled(0.5)
+                    || self
+                        .last_wheel_instant
+                        .map(|t| now.duration_since(t) < Duration::from_millis(420))
+                        .unwrap_or(false);
 
                 let preview_video_idx = if self.anim.page == AppPage::Home
                     && preview_is_video
@@ -681,13 +710,19 @@ impl LiquidPlayerApp {
                     color_scheme: self.anim.color_scheme,
                     glass_clarity: self.config.glass_clarity(),
                     glass_opacity: self.config.glass_opacity.clamp(0.0, 1.0),
-                    backdrop_blur_strength: self
-                        .anim
-                        .settings_reveal
-                        .value
-                        .max(self.anim.drawer_reveal.value)
-                        .max(self.anim.info_modal_reveal.value)
-                        .clamp(0.0, 1.0),
+                    backdrop_blur_strength: {
+                        let modal_blur = self
+                            .anim
+                            .settings_reveal
+                            .value
+                            .max(self.anim.info_modal_reveal.value);
+                        let drawer_blur = if self.anim.page == AppPage::Home {
+                            self.anim.drawer_reveal.value * 0.48
+                        } else {
+                            0.0
+                        };
+                        modal_blur.max(drawer_blur).clamp(0.0, 1.0)
+                    },
                     capture_sweep_old,
                     sweep: active_sweep,
                     content_clip_y: built.content_clip_y,
@@ -700,6 +735,7 @@ impl LiquidPlayerApp {
                         && (self.anim.page == AppPage::Playing
                             || preview_video_idx.is_some()),
                     is_home: self.anim.page == AppPage::Home,
+                    is_scrolling,
                     video_rect: built.video_rect,
                     video_corner_radius: built.video_corner_radius,
                     primary_color: self.anim.ambient_primary.value(),
@@ -776,6 +812,18 @@ impl LiquidPlayerApp {
                 if self.has_active_zero_copy_frame && self.rendered_frames < 3 { crate::boot::mark("render.zero_copy_frame_seen"); }
                 self.rendered_frames += 1;
                 self.last_ui = Some(built);
+                if !self.anim.grid_scroll.is_settled(0.5) && !self.anim.dragging_carousel {
+                    self.hovered_widget = self
+                        .last_ui
+                        .as_ref()
+                        .and_then(|u| {
+                            u.hits
+                                .iter()
+                                .rev()
+                                .find(|h| h.rect.contains(self.mouse_pos[0], self.mouse_pos[1]))
+                                .map(|h| h.id)
+                        });
+                }
 
                 // Keep continuous redraws while springs animate or turntable spins;
                 // during active video playback, `UserEvent::VideoFrameReady` wakes per frame.

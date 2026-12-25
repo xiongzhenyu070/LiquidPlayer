@@ -5,6 +5,18 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorIcon, ResizeDirection};
 
 impl LiquidPlayerApp {
+    pub(super) fn trigger_update_check(&mut self, silent: bool) {
+        if matches!(self.anim.update_status, crate::updater::UpdateStatus::Checking) {
+            return;
+        }
+        self.anim.update_status = crate::updater::UpdateStatus::Checking;
+        crate::updater::spawn_update_check(
+            self.config.custom_update_url.clone(),
+            silent,
+            self.event_proxy.clone(),
+        );
+    }
+
     pub(super) fn handle_widget_click(&mut self, id: WidgetId, event_loop: &ActiveEventLoop) {
         self.anim.pulse_press(id);
         match id {
@@ -151,6 +163,26 @@ impl LiquidPlayerApp {
                 } else {
                     crate::i18n::tr("已关闭真 HDR 直出（重启生效）", "Native HDR disabled (restart)")
                 });
+            }
+            WidgetId::SetToggleAutoUpdate => {
+                self.config.auto_check_updates = !self.config.auto_check_updates;
+                self.config.save();
+                self.anim.show_toast(if self.config.auto_check_updates {
+                    crate::i18n::tr("已开启自动检查更新", "Auto update check enabled")
+                } else {
+                    crate::i18n::tr("已关闭自动检查更新", "Auto update check disabled")
+                });
+            }
+            WidgetId::SettingsUpdateAction => {
+                if let crate::updater::UpdateStatus::Available(info) = self.anim.update_status.clone() {
+                    crate::updater::open_https_url(&info.download_url);
+                    self.anim.show_toast(crate::i18n::tr(
+                        "已在浏览器中打开发布页面",
+                        "Opened release page in browser",
+                    ));
+                } else {
+                    self.trigger_update_check(false);
+                }
             }
             WidgetId::TopBackHome => {
                 self.go_home();
@@ -386,6 +418,7 @@ impl LiquidPlayerApp {
             WidgetId::SetToggleExclusive => self.config.audio_exclusive,
             WidgetId::SetToggleHdrPeak => self.config.hdr_compute_peak,
             WidgetId::SetToggleHdrOutput => self.config.hdr_output,
+            WidgetId::SetToggleAutoUpdate => self.config.auto_check_updates,
             _ => return,
         };
 

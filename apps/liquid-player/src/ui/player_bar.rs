@@ -1,6 +1,6 @@
 use super::hit_test::{fmt_time, truncate_middle_for_width, HitRegion, WidgetId};
 use super::palette::theme_palette;
-use super::UiAnimator;
+use super::{LumaElem, UiAnimator};
 use crate::library::MediaItem;
 use liquid_glass::{GlassPanel, IconId, Rect, TextLabel, UiLayer};
 use mpv_bridge::PlaybackState;
@@ -13,7 +13,7 @@ pub(super) fn build_playback_controls(
     chrome_t: f32,
     alpha: f32,
     is_audio_only: bool,
-    anim: &UiAnimator,
+    anim: &mut UiAnimator,
     playback: &PlaybackState,
     panels: &mut Vec<GlassPanel>,
     labels: &mut Vec<TextLabel>,
@@ -34,11 +34,10 @@ pub(super) fn build_playback_controls(
 
     let pal = theme_palette(anim.theme, anim.color_scheme);
     let is_video_playing = !is_audio_only;
-    let tp = anim.adaptive_text_rgb(pal.text_primary, is_video_playing);
-    let ts = anim.adaptive_text_rgb(pal.text_secondary, is_video_playing);
 
     let mut dock = GlassPanel::capsule(bar_rect, bar_h * 0.5);
     dock.layer = UiLayer::Overlay;
+    dock.z_order = 2;
     dock.opacity = alpha;
     dock.ior_strength = if pal.is_native { 1.25 } else { 1.18 };
     dock.blur_mix = 0.52;
@@ -61,16 +60,20 @@ pub(super) fn build_playback_controls(
     };
 
     let row1_y = bar_rect.y + 14.0 * s;
+    let left_time_r = Rect::new(bar_rect.x + 20.0 * s, row1_y - 2.0 * s, 68.0 * s, 20.0 * s);
+    let right_time_r = Rect::new(bar_rect.x + bar_w - 84.0 * s, row1_y - 2.0 * s, 64.0 * s, 20.0 * s);
+    let tp_left = anim.elem_text_rgb(LumaElem::SeekTimeLeft, left_time_r, pal.text_primary, false, is_video_playing);
+    let ts_right = anim.elem_text_rgb(LumaElem::SeekTimeRight, right_time_r, pal.text_secondary, true, is_video_playing);
     labels.push(TextLabel {
         layer: UiLayer::Overlay,
         text: fmt_time(display_pos),
-        x: bar_rect.x + 20.0 * s,
-        y: row1_y - 2.0 * s,
-        max_w: 68.0 * s,
-        max_h: 20.0 * s,
+        x: left_time_r.x,
+        y: left_time_r.y,
+        max_w: left_time_r.w,
+        max_h: left_time_r.h,
         font_size: 12.0 * s,
         line_height: 16.0 * s,
-        color: [tp[0], tp[1], tp[2], (240.0 * alpha) as u8],
+        color: [tp_left[0], tp_left[1], tp_left[2], (240.0 * alpha) as u8],
         bold: true,
         centered: false,
         clip_bounds: None,
@@ -78,13 +81,13 @@ pub(super) fn build_playback_controls(
     labels.push(TextLabel {
         layer: UiLayer::Overlay,
         text: fmt_time(dur),
-        x: bar_rect.x + bar_w - 84.0 * s,
-        y: row1_y - 2.0 * s,
-        max_w: 64.0 * s,
-        max_h: 20.0 * s,
+        x: right_time_r.x,
+        y: right_time_r.y,
+        max_w: right_time_r.w,
+        max_h: right_time_r.h,
         font_size: 12.0 * s,
         line_height: 16.0 * s,
-        color: [ts[0], ts[1], ts[2], (225.0 * alpha) as u8],
+        color: [ts_right[0], ts_right[1], ts_right[2], (225.0 * alpha) as u8],
         bold: false,
         centered: true,
         clip_bounds: None,
@@ -100,6 +103,7 @@ pub(super) fn build_playback_controls(
     );
     let mut seek_panel = GlassPanel::capsule(seek_rect, track_h * 0.5);
     seek_panel.layer = UiLayer::Overlay;
+    seek_panel.z_order = 3;
     seek_panel.opacity = alpha;
     seek_panel.shadow = 0.15;
     seek_panel.hover = seek_hv;
@@ -124,6 +128,7 @@ pub(super) fn build_playback_controls(
     let play_fv = anim.flash_val(WidgetId::PlayToggle);
     let mut play_p = GlassPanel::capsule(anim.magnet_rect(WidgetId::PlayToggle, play_r), btn_h * 0.5);
     play_p.layer = UiLayer::Overlay;
+    play_p.z_order = 3;
     play_p.opacity = alpha;
     play_p.hover = anim.hover_val(WidgetId::PlayToggle);
     play_p.press = anim.press_val(WidgetId::PlayToggle);
@@ -155,6 +160,7 @@ pub(super) fn build_playback_controls(
         let fv = anim.flash_val(wid);
         let mut p = GlassPanel::capsule(anim.magnet_rect(wid, r), btn_h * 0.5);
         p.layer = UiLayer::Overlay;
+        p.z_order = 3;
         p.opacity = alpha;
         p.hover = anim.hover_val(wid);
         p.press = anim.press_val(wid);
@@ -175,6 +181,7 @@ pub(super) fn build_playback_controls(
     let mute_fv = anim.flash_val(WidgetId::MuteToggle);
     let mut mute_p = GlassPanel::capsule(anim.magnet_rect(WidgetId::MuteToggle, mute_r), btn_h * 0.5);
     mute_p.layer = UiLayer::Overlay;
+    mute_p.z_order = 3;
     mute_p.opacity = alpha;
     mute_p.hover = anim.hover_val(WidgetId::MuteToggle);
     mute_p.press = anim.press_val(WidgetId::MuteToggle);
@@ -204,6 +211,7 @@ pub(super) fn build_playback_controls(
     );
     let mut vol_p = GlassPanel::capsule(vol_rect, vol_h * 0.5);
     vol_p.layer = UiLayer::Overlay;
+    vol_p.z_order = 3;
     vol_p.opacity = alpha;
     vol_p.shadow = 0.1;
     vol_p.tint_rgba = pal.slider_track;
@@ -231,6 +239,7 @@ pub(super) fn build_playback_controls(
     let fs_fv = anim.flash_val(WidgetId::FullscreenToggle);
     let mut fs_p = GlassPanel::capsule(anim.magnet_rect(WidgetId::FullscreenToggle, fs_r), btn_h * 0.5);
     fs_p.layer = UiLayer::Overlay;
+    fs_p.z_order = 3;
     fs_p.opacity = alpha;
     fs_p.hover = anim.hover_val(WidgetId::FullscreenToggle);
     fs_p.press = anim.press_val(WidgetId::FullscreenToggle);
@@ -262,6 +271,7 @@ pub(super) fn build_playback_controls(
             let fv = anim.flash_val(wid);
             let mut p = GlassPanel::capsule(anim.magnet_rect(wid, pr), btn_h * 0.5);
             p.layer = UiLayer::Overlay;
+            p.z_order = 3;
             p.opacity = alpha;
             p.hover = anim.hover_val(wid);
             p.press = anim.press_val(wid);
@@ -287,6 +297,7 @@ pub(super) fn build_playback_controls(
         let fv = anim.flash_val(WidgetId::SpeedCycle);
         let mut p = GlassPanel::capsule(m_pr, btn_h * 0.5);
         p.layer = UiLayer::Overlay;
+        p.z_order = 3;
         p.opacity = alpha;
         p.hover = anim.hover_val(WidgetId::SpeedCycle);
         p.press = anim.press_val(WidgetId::SpeedCycle);
@@ -300,6 +311,7 @@ pub(super) fn build_playback_controls(
         let speed_lbl = format!("{:.2}x", playback.speed)
             .replace(".00x", ".0x")
             .replace(".50x", ".5x");
+        let tp_speed = anim.elem_text_rgb(LumaElem::SpeedPill, m_pr, pal.text_primary, false, is_video_playing);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
             text: speed_lbl,
@@ -309,7 +321,7 @@ pub(super) fn build_playback_controls(
             max_h: m_pr.h,
             font_size: 12.5 * s,
             line_height: 18.0 * s,
-            color: [tp[0], tp[1], tp[2], (250.0 * alpha) as u8],
+            color: [tp_speed[0], tp_speed[1], tp_speed[2], (250.0 * alpha) as u8],
             bold: true,
             centered: true,
             clip_bounds: None,
@@ -356,7 +368,7 @@ pub(super) fn build_playlist_drawer(
     win_h: f32,
     s: f32,
     drawer_t: f32,
-    anim: &UiAnimator,
+    anim: &mut UiAnimator,
     items: &[MediaItem],
     active_play_idx: Option<usize>,
     panels: &mut Vec<GlassPanel>,
@@ -373,6 +385,7 @@ pub(super) fn build_playlist_drawer(
     let pal = theme_palette(anim.theme, anim.color_scheme);
     let mut dp = GlassPanel::capsule(drect, 28.0 * s);
     dp.layer = UiLayer::Overlay;
+    dp.z_order = 4;
     dp.opacity = alpha;
     dp.blur_mix = 0.78;
     dp.ior_strength = 1.12;
@@ -399,18 +412,38 @@ pub(super) fn build_playlist_drawer(
     });
 
     let item_h = 44.0 * s;
-    let start_y = drect.y + 48.0 * s;
-    let max_rows = ((dh - 58.0 * s) / (item_h + 6.0 * s)).floor().max(1.0) as usize;
+    let gap = 6.0 * s;
+    let list_top = drect.y + 48.0 * s;
+    let list_bottom = drect.y + dh - 12.0 * s;
+    let visible_h = (list_bottom - list_top).max(item_h);
+    let total_h = if items.is_empty() {
+        0.0
+    } else {
+        (items.len() as f32) * (item_h + gap) - gap
+    };
+    anim.drawer_max_scroll = (total_h - visible_h).max(0.0);
+    let scroll_y = anim.drawer_scroll.value.clamp(0.0, anim.drawer_max_scroll);
 
-    for (idx, item) in items.iter().enumerate().take(max_rows) {
-        let iy = start_y + (idx as f32) * (item_h + 6.0 * s);
+    for (idx, item) in items.iter().enumerate() {
+        let iy = list_top - scroll_y + (idx as f32) * (item_h + gap);
+        if iy + item_h < list_top || iy > list_bottom {
+            continue;
+        }
+        let edge_fade = ((iy + item_h - list_top) / (18.0 * s))
+            .min((list_bottom - iy) / (18.0 * s))
+            .clamp(0.0, 1.0);
+        let row_a = alpha * edge_fade;
+        if row_a <= 0.02 {
+            continue;
+        }
         let ir = Rect::new(drect.x + 12.0 * s, iy, dw - 24.0 * s, item_h);
         let wid = WidgetId::DrawerItem(idx);
         let is_playing = active_play_idx == Some(idx);
 
         let mut ip = GlassPanel::capsule(ir, item_h * 0.5);
         ip.layer = UiLayer::Overlay;
-        ip.opacity = alpha;
+        ip.z_order = 5;
+        ip.opacity = row_a;
         ip.hover = anim.hover_val(wid);
         ip.press = anim.press_val(wid);
         ip.shadow = 0.15;
@@ -422,27 +455,55 @@ pub(super) fn build_playlist_drawer(
         };
         panels.push(ip);
 
+        // Active playing badge icon on left of playing row
+        let text_pad_left = if is_playing {
+            let dot_sz = 20.0 * s;
+            let mut play_badge = GlassPanel::capsule(
+                Rect::new(ir.x + 10.0 * s, ir.y + (item_h - dot_sz) * 0.5, dot_sz, dot_sz),
+                dot_sz * 0.5,
+            );
+            play_badge.layer = UiLayer::Overlay;
+            play_badge.z_order = 6;
+            play_badge.opacity = row_a;
+            play_badge.shadow = 0.0;
+            play_badge.tint_rgba = pal.accent_pill;
+            play_badge.icon = IconId::Play;
+            play_badge.icon_scale = 0.44;
+            panels.push(play_badge);
+            36.0 * s
+        } else {
+            14.0 * s
+        };
+
+        let clip = Some([
+            (ir.x + 8.0 * s) as i32,
+            list_top as i32,
+            (ir.x + ir.w - 8.0 * s) as i32,
+            list_bottom as i32,
+        ]);
         labels.push(TextLabel {
             layer: UiLayer::Overlay,
-            text: truncate_middle_for_width(&item.title, ir.w - 28.0 * s, 12.5 * s),
-            x: ir.x + 14.0 * s,
+            text: truncate_middle_for_width(&item.title, ir.w - text_pad_left - 14.0 * s, 12.5 * s),
+            x: ir.x + text_pad_left,
             y: ir.y + 12.0 * s,
-            max_w: ir.w - 28.0 * s,
+            max_w: ir.w - text_pad_left - 14.0 * s,
             max_h: 22.0 * s,
             font_size: 12.5 * s,
             line_height: 18.0 * s,
-            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (250.0 * alpha) as u8],
+            color: [pal.text_primary[0], pal.text_primary[1], pal.text_primary[2], (250.0 * row_a) as u8],
             bold: is_playing,
             centered: false,
-            clip_bounds: Some([
-                (ir.x + 10.0 * s) as i32,
-                ir.y as i32,
-                (ir.x + ir.w - 10.0 * s) as i32,
-                (ir.y + ir.h) as i32,
-            ]),
+            clip_bounds: clip,
         });
 
-        hits.push(HitRegion { id: wid, rect: ir });
+        let hit_top = ir.y.max(list_top);
+        let hit_bot = (ir.y + ir.h).min(list_bottom);
+        if hit_bot > hit_top + 2.0 {
+            hits.push(HitRegion {
+                id: wid,
+                rect: Rect::new(ir.x, hit_top, ir.w, hit_bot - hit_top),
+            });
+        }
     }
 }
 

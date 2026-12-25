@@ -2,6 +2,11 @@
 
 > 按时间倒序追加，最新记录放最上面。每条控制在 3–5 行内。
 
+## 2026-12-25 | Antigravity | `ai/antigravity/acrylic-flow-boot` (round 2: UI polish, 120Hz scroll, luma probe, multi-source updater)
+- **改动**：① 移除 `liquid-rust` 融球容器 `overlay_container` 改独立 `z_order`，根治顶栏 `[效率视图 | 唱片氛围]` 上下 1–2px 凸起；恢复 `acrylic_prepare.wgsl` `alpha=0.0` 彻底消除 `+ 打开视频` 外圈 45px 灰雾阴影，收束悬停光效为 Fluent 2 边缘微光，仅在顶栏增强淡冰蓝白（原生）/淡冰粉（糖果）双丝带流光；② 新增异步 `32×18` GPU `LumaProbe`（`luma_probe.rs`）+ 5 点采样，实现视频标题/徽章/开关/时间/倍速/进度条/HUD/图标按元素整体黑白对比切换；③ 修复主页 120Hz 滑动 5 大瓶颈（`text.rs` 改 `HashMap<TextCacheKey>` 防中文全量重排、Hero 接近顶栏渐隐、糖果去双遍卡片渲染、滚动暂停悬停预载与字体合并、DPI 临界阻尼 `SpringConfig::SCROLL`）；④ 补齐糖果模式 `fs_backdrop_blur` + 景深暗角，分级模糊（弹窗 `1.0` 并淡出 Hero 悬浮按钮及右下角避让 HUD 提示；主页队列 `0.48`；播放中队列 `0.0` 不糊视频且保留顶底栏），播放队列支持滚轮滑动；⑤ 新增原生 WinHTTP 多源更新检测（`updater.rs` + `version.json`，自定义→`testingcf.jsdelivr`→`cdn.jsdelivr`→GitHub API→`data.jsdelivr`）。
+- **验证**：`cargo test --workspace` 24/24 全绿、`cargo build --release` 0 warning；Home/Video smoke 正常（`DynamicDxc`、`dxc_active=true`、`d3d11va` 零拷贝、0 `wgpu` 校验错误）；TopMost 实测官方亚克力黑白底透光差 `native/light +77.5`、`candy/light +76.3`，顶栏流光 1.4s 变化 `11~80/255` 且顶栏外背景 `bg_bot_max=0` / `left_margin_max=0`；截图确认无凸起、无灰雾、糖果设置模糊及提示避让干净；已同步 `%LOCALAPPDATA%\Programs\LiquidPlayer\liquid-player.exe`（SHA256 一致）并重建 `dist/LiquidPlayer-Setup-1.0.0.exe`（51.67 MB）。
+- **下一步**：待用户实机确认后合入 `main` 并 `git push`；未触碰 `main`。
+
 ## 2026-12-25 | Antigravity | `ai/antigravity/acrylic-flow-boot`
 - **改动**：① 根治官方 Win11 `DWMSBT_TRANSIENTWINDOW` 亚克力被挡死问题：`winit` 启用 `.with_no_redirection_bitmap(true)`（`WS_EX_NOREDIRECTIONBITMAP`，去 GDI 重定向位图）+ 恢复可见建窗（去 `.with_visible(false)`）+ 零管线首帧透明清屏 `present_initial_transparent_frame` + `WM_NCACTIVATE` 转发 `LPARAM(-1)` + Win10 无 `DWMWA_SYSTEMBACKDROP_TYPE` 时自动回退不透明极光底；② `acrylic_prepare.wgsl` 输出 `alpha=1.0` + `acrylic_merge.wgsl` 增加 `lens_presence` 门控避免空区白雾，清理糖果死分支与 `bridge.w`；③ 按用户审美把流光严格收束到顶部导航栏胶囊（原生极淡蓝白、糖果极淡冰白/粉白），主页背景/卡片/其他控件全部静态通透；④ 清理三份 `boot.rs`（仅显式设置 `LIQUID_BOOT_LOG` 才写盘且加锁防交错）、`config.rs` 去 UTF-8 BOM + 单测、删 `playback.rs` `if false` 残渣。
 - **验证**：`cargo check/test/release` 全绿（0 warning，20/20 tests）；`DynamicDxc` 无回退；TopMost 聚焦实测四模式真实亚克力透光差（黑→青→白）：`native/light` +76/+78、`native/dark` +42/+45、`candy/light` +84/+84、`candy/dark` +74/+75；1.2s 流光像素差全部仅出现在顶部导航栏（`bg_margin_diff=0`）；右上角无系统 `×` 叠影；Inno 打包 `dist/LiquidPlayer-Setup-1.0.0.exe`。

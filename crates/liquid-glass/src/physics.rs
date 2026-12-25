@@ -64,6 +64,9 @@ impl SpringConfig {
         damping: 26.0,
     };
 
+    /// Critically-damped responsive scroll preset (zeta = 1.0, zero backward bounce).
+    pub const SCROLL: Self = Self::from_apple(0.20, 0.0);
+
     /// CoverFlow 3D vinyl carousel magnetic snap preset.
     pub const CAROUSEL: Self = Self {
         stiffness: 210.0,

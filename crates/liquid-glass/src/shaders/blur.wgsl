@@ -68,5 +68,20 @@ fn fs_backdrop_blur(in: VsOut) -> @location(0) vec4<f32> {
         sum += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + ofs, uv_min, uv_max), lod) * w_out;
     }
 
-    return clamp(sum, vec4<f32>(0.0), vec4<f32>(1.0));
+    let centered = in.uv - vec2<f32>(0.5, 0.5);
+    let vig = 1.0 - dot(centered, centered) * (0.22 * strength);
+    return clamp(vec4<f32>(sum.rgb * vig, sum.a), vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+// 4-tap bilinear box downsample into 32x18 Rgba8Unorm grid for non-blocking CPU luminance probing.
+@fragment
+fn fs_luma_probe(in: VsOut) -> @location(0) vec4<f32> {
+    let q = u_blur.texel_size * 0.25;
+    let uv_min = vec2<f32>(0.002);
+    let uv_max = vec2<f32>(0.998);
+    var avg = textureSampleLevel(src_tex, src_sampler, clamp(in.uv + vec2<f32>(-q.x, -q.y), uv_min, uv_max), 0.0);
+    avg += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + vec2<f32>(q.x, -q.y), uv_min, uv_max), 0.0);
+    avg += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + vec2<f32>(-q.x, q.y), uv_min, uv_max), 0.0);
+    avg += textureSampleLevel(src_tex, src_sampler, clamp(in.uv + vec2<f32>(q.x, q.y), uv_min, uv_max), 0.0);
+    return clamp(avg * 0.25, vec4<f32>(0.0), vec4<f32>(1.0));
 }

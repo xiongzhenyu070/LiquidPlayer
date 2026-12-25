@@ -26,19 +26,11 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
     };
     lr.glass_on_glass = false;
 
-    // Live cursor-reactive light angle so optical highlights shift naturally in real time
-    let dx = scene.mouse_pos[0] - screen_size[0] * 0.5;
-    let dy = scene.mouse_pos[1] - screen_size[1] * 0.5;
-    let live_angle = if dx * dx + dy * dy > 16.0 {
-        dy.atan2(dx).to_degrees().rem_euclid(360.0)
-    } else {
-        315.0
-    };
-    lr.set_light_angle(live_angle);
+    // Calm studio top-left light with subtle horizontal cursor parallax (never whips 0..360 deg).
+    let norm_x = (scene.mouse_pos[0] / screen_size[0].max(1.0) - 0.5).clamp(-0.5, 0.5);
+    lr.set_light_angle(325.0 + norm_x * 20.0);
 
     let inv_dpi = 1.0 / scene.dpi_scale.max(1.0);
-    let content_container = lr.add_container(6.0, 0);
-    let overlay_container = lr.add_container(10.0, 2);
 
     for p in panels {
         if p.layer != UiLayer::Overlay {
@@ -157,15 +149,11 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
             mat.shadow.opacity *= opacity;
         }
 
-        let container = match p.layer {
-            UiLayer::Content => content_container,
-            UiLayer::Overlay => overlay_container,
-        };
-
+        let z_val = p.z_order.max(1);
         let mut glass = Glass::new(rect)
             .shape(shape)
             .material(mat)
-            .container(container);
+            .z(z_val);
 
         if p.hover > 0.01 || p.press > 0.01 || p.liquid_knob {
             glass = glass.interactive();
@@ -190,7 +178,7 @@ pub(super) fn build_liquid_scene(scene: &FrameScene<'_>, panels: &[GlassPanel], 
                         .material(Material::clear())
                         .lens()
                         .interactive()
-                        .z(3),
+                        .z(z_val + 1),
                 );
             }
         }
