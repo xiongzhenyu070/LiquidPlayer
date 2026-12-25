@@ -1,5 +1,5 @@
 #define MyAppName "LiquidPlayer"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.1.0"
 #define MyAppPublisher "LiquidSuite"
 #define MyAppExeName "liquid-player.exe"
 #define ProgId "LiquidPlayer.Media"

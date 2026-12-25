@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "url": "https://github.com/xiongzhenyu070/LiquidPlayer/releases/latest",
-  "notes_zh": "Win11 原生亚克力透传、顶栏柔光流光、120Hz 丝滑滚动与视频全元素智能黑白反色",
-  "notes_en": "Win11 native Acrylic passthrough, navbar pale light flow, 120Hz smooth scroll & adaptive playback contrast"
+  "notes_zh": "启动与120Hz滑动大幅提速、顶栏柔和流光与原生亚克力回归、播放界面自动黑白反色与内置版本检测",
+  "notes_en": "Much faster startup & 120Hz scrolling, navbar soft light flow & native Acrylic fix, adaptive B/W playback controls & built-in update check"
 }
